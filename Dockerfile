@@ -216,6 +216,15 @@ LABEL org.medmcp.stack='{"name": "medmcp-neuro-core", "gpu": true, "tool_timeout
 LABEL org.medmcp.freesurfer.version="8.2.0" \
       org.medmcp.freesurfer.modified="true"
 
+# What this image is: the stack version (pyproject's, passed in by the image workflow)
+# and the commit it was built from, as the standard OCI labels. A local build without
+# the build args says so instead of claiming a version.
+ARG STACK_VERSION=0.0.0+local
+ARG VCS_REF=unknown
+LABEL org.opencontainers.image.version="${STACK_VERSION}" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.source="https://github.com/medmcp/medmcp-neuro-core"
+
 # torch is pinned to the CUDA 12.8 (cu128) build (see pyproject), so it runs
 # natively on any host driver >= R570 (Turing through Blackwell) — no forward-compat
 # shim needed. libgomp1 is needed by antspyx/torch OpenMP paths.
