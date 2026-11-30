@@ -24,3 +24,9 @@ updates:
       # when the floor moves.
       - dependency-name: "torch"
       - dependency-name: "torchvision"
+      # MedMCP keeps stacks on mcp 1.x (core #200: install-stack pins mcp<2; 2.x moved
+      # FastMCP out of `mcp.server.fastmcp`). A new major is a migration done by hand,
+      # across the ecosystem. `versions` also stops the PRs that only widen the cap to
+      # <3, which an `update-types: semver-major` rule lets through.
+      - dependency-name: "mcp"
+        versions: [">=2"]
