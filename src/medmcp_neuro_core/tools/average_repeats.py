@@ -47,8 +47,9 @@ _FLAG_SHIFT_MM = 1.0
 _FLAG_ROT_DEG = 1.0
 _FLAG_CORR = 0.90
 _FLAG_CORR_GAP = 0.05
-# Repeat markers removed from file names (run-01, mpr-1, rep2, scan3, ...).
-_REPEAT_TOKEN = re.compile(r"^(run|mpr|rep|repeat|scan|echo)-?\d+$", re.IGNORECASE)
+# Repeat markers removed from file names (run-01, mpr-1, rep2, scan3, ...). Not echo-N:
+# the echoes of a multi-echo scan differ in echo time and are not repeats.
+_REPEAT_TOKEN = re.compile(r"^(run|mpr|rep|repeat|scan)-?\d+$", re.IGNORECASE)
 # BIDS suffixes that name a contrast; two of these must match.
 _CONTRASTS = frozenset(
     {
@@ -416,6 +417,65 @@ def _package_version() -> str:
 # ── resolving the inputs ───────────────────────────────────────────────────────
 
 
+def _exclude_keys(path: Path) -> tuple[set[str], str]:
+    """The spellings that name *path* in ``exclude``: (full names, repeat marker).
+
+    Full names are the path, the file name and the stem. The repeat marker
+    (``run-02``, ``mpr-3``) is what the tool's own messages call a scan, so the model
+    will pass it back.
+    """
+    return {str(path), path.name, nii_stem(path)}, _short_name(path).lower()
+
+
+def _apply_exclude(
+    raw: list[list[Path]], exclude: list[str] | None
+) -> tuple[list[list[Path]], list[list[Path]]]:
+    """Split each group into kept and excluded scans.
+
+    Every ``exclude`` entry must name at least one scan; a repeat marker such as
+    ``run-02`` that would match scans in several groups must be given as a file name.
+
+    Raises:
+        ValueError: An entry matches no scan, or a repeat marker is ambiguous.
+    """
+    entries = [str(e).strip() for e in exclude or [] if str(e).strip()]
+    hits: dict[str, list[int]] = {e: [] for e in entries}
+    marker_hits: dict[str, set[int]] = {e: set() for e in entries}
+    kept: list[list[Path]] = []
+    excluded: list[list[Path]] = []
+    for gi, g in enumerate(raw):
+        out: list[Path] = []
+        dropped: list[Path] = []
+        for p in g:
+            full, marker = _exclude_keys(p)
+            matched = False
+            for e in entries:
+                if e in full:
+                    hits[e].append(gi)
+                    matched = True
+                elif e.lower() == marker and marker != p.name.lower():
+                    hits[e].append(gi)
+                    marker_hits[e].add(gi)
+                    matched = True
+            (dropped if matched else out).append(p)
+        kept.append(out)
+        excluded.append(dropped)
+    names = sorted({_short_name(p) for g in raw for p in g})
+    unmatched = [e for e in entries if not hits[e]]
+    if unmatched:
+        raise ValueError(
+            f"exclude names no scan: {', '.join(unmatched)}. Use a file name, a path or a "
+            f"repeat marker of the scans ({', '.join(names)})."
+        )
+    ambiguous = [e for e in entries if len(marker_hits[e]) > 1]
+    if ambiguous:
+        raise ValueError(
+            f"exclude {', '.join(ambiguous)} matches a scan in several groups; give the "
+            "file name of the scan to leave out instead."
+        )
+    return kept, excluded
+
+
 def _resolve_groups(
     input_paths: list[str] | None,
     folder: str | None,
@@ -446,13 +506,7 @@ def _resolve_groups(
         raw = [[p for p in found if p not in skipped]]
         if not raw[0]:
             raise FileNotFoundError(f"No NIfTI files match {pattern!r} in {root}")
-    drop = [str(e).strip() for e in exclude or [] if str(e).strip()]
-    kept: list[list[Path]] = []
-    excluded: list[list[Path]] = []
-    for g in raw:
-        out = [p for p in g if p.name not in drop and str(p) not in drop]
-        excluded.append([p for p in g if p not in out])
-        kept.append(out)
+    kept, excluded = _apply_exclude(raw, exclude)
     for g in kept:
         if len(g) < 2:
             raise ValueError(
@@ -549,7 +603,9 @@ def average_repeats(
             first scan, named after it without the repeat marker plus
             ``desc-average`` (BIDS) or ``_average``.
         output_dir: Folder for the outputs instead of the first scan's folder.
-        exclude: File names or paths to leave out (e.g. a scan flagged as moved).
+        exclude: Scans to leave out (e.g. one flagged as moved): a file name, a path
+            or the repeat marker the result names it by (``run-02``, ``mpr-3``). An
+            entry that matches no scan is an error.
         normalise_intensity: Scale every scan to the first scan's mean intensity
             before averaging (FreeSurfer: ``--iscale``).
         check_sequence: Refuse scans that look like different sequences.

@@ -146,6 +146,50 @@ def test_output_never_replaces_an_input(tmp_path: Path) -> None:
         average_repeats(input_paths=paths, output_path=paths[0], overwrite=True)
 
 
+def test_exclude_by_repeat_marker(tmp_path: Path) -> None:
+    """The exclude list accepts the marker the tool's messages use (run-02), not only file names."""
+    d = tmp_path / "ses-1"
+    d.mkdir()
+    for i in range(3):
+        _save(d / f"sub-01_ses-1_run-0{i + 1}_T1w.nii.gz", _phantom(seed=i))
+    res = average_repeats(folder=str(d), pattern="*_T1w.nii.gz", exclude=["run-02"])
+    group = res["groups"][0]
+    assert [Path(p).name for p in group["excluded"]] == ["sub-01_ses-1_run-02_T1w.nii.gz"]
+    assert len(group["inputs"]) == 2
+
+
+def test_exclude_that_matches_nothing_is_an_error(tmp_path: Path) -> None:
+    """A typo in exclude must not silently average the scan it meant to leave out."""
+    d = tmp_path / "ses-1"
+    d.mkdir()
+    for i in range(3):
+        _save(d / f"sub-01_ses-1_run-0{i + 1}_T1w.nii.gz", _phantom(seed=i))
+    with pytest.raises(ValueError, match="exclude names no scan: Scan 2"):
+        average_repeats(folder=str(d), pattern="*_T1w.nii.gz", exclude=["Scan 2"])
+    assert not list(d.glob("*average*"))
+
+
+def test_exclude_marker_ambiguous_across_groups(tmp_path: Path) -> None:
+    """run-02 in a batch of sessions is ambiguous: the file name is required."""
+    groups: list[list[str]] = []
+    for ses in ("1", "2"):
+        d = tmp_path / f"ses-{ses}"
+        d.mkdir()
+        groups.append(
+            [
+                str(_save(d / f"sub-01_ses-{ses}_run-0{i + 1}_T1w.nii.gz", _phantom(seed=i)))
+                for i in range(3)
+            ]
+        )
+    with pytest.raises(ValueError, match="several groups"):
+        average_repeats(groups=groups, exclude=["run-02"])
+
+
+def test_echoes_are_not_repeats() -> None:
+    """echo-N is not stripped as a repeat marker (echoes differ in echo time)."""
+    assert "echo-1" in default_output_name(Path("sub-01_echo-1_T1w.nii.gz"))
+
+
 def test_folder_pattern_exclude_and_groups(tmp_path: Path) -> None:
     """A folder and pattern find the repeats; exclude leaves one out; groups batch sessions."""
     for ses in ("1", "2"):
