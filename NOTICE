@@ -142,6 +142,15 @@ Standard-space templates
     multi-scale, multi-species brain models", Nature Methods 19:1568-1571 (2022).
     doi:10.1038/s41592-022-01681-2
 
+  - MNI152NLin6Asym (register_to_template, template_name="MNI152NLin6Asym"),
+    FSL's MNI ICBM 152 non-linear 6th generation template, retrieved on first
+    use from TemplateFlow and baked into the published container image.
+    Distributed under the template's own terms (see
+    https://github.com/templateflow/tpl-MNI152NLin6Asym and
+    https://fsl.fmrib.ox.ac.uk/fsl/fslwiki/Atlases).
+    Cite: Evans et al., "Brain templates and atlases", NeuroImage
+    62(2):911-922 (2012). doi:10.1016/j.neuroimage.2012.01.024
+
 ------------------------------------------------------------------------------
 Brain atlases (lesion_load_by_atlas)
 ------------------------------------------------------------------------------
