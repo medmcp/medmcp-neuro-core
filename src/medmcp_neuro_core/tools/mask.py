@@ -1,5 +1,6 @@
 """Label-mask selection tool for segmentation and lesion instance maps."""
 
+import hashlib
 from pathlib import Path
 from typing import TypedDict
 
@@ -45,10 +46,15 @@ def _normalize_label_ids(label_ids: list[int] | int) -> list[int]:
 
 
 def _format_id_tag(ids: list[int]) -> str:
-    """Build a compact filename-safe tag for selected label IDs."""
+    """Build a compact filename-safe tag for selected label IDs.
+
+    Up to five IDs are spelled out. Longer selections are shortened and carry a hash
+    of the full (sorted) ID set, so two different selections never share a file name.
+    """
     if len(ids) <= 5:
         return "-".join(str(i) for i in ids)
-    return f"{ids[0]}-{ids[1]}-plus-{len(ids) - 2}"
+    digest = hashlib.sha1(",".join(str(i) for i in sorted(ids)).encode()).hexdigest()[:8]
+    return f"{ids[0]}-{ids[1]}-plus-{len(ids) - 2}-{digest}"
 
 
 def select_mask_of_interest(
@@ -107,6 +113,20 @@ def select_mask_of_interest(
     ids = _normalize_label_ids(label_ids)
     label_data, affine, zooms = nifti_load(label_path, role="Label map", dtype=np.int64)
 
+    # Load and check the overlay before anything is written, so a missing or
+    # mismatched overlay leaves no half-finished output behind.
+    overlay_data: NDArray[np.int64] | None = None
+    if overlay_label_path is not None:
+        overlay_data, overlay_aff, _ = nifti_load(
+            overlay_label_path, role="Overlay label map", dtype=np.int64
+        )
+        if not is_same_grid(label_data.shape, affine, overlay_data.shape, overlay_aff):
+            raise ValueError(
+                f"Grid mismatch between label_path ({label_data.shape[:3]}) and "
+                f"overlay_label_path ({overlay_data.shape[:3]}): both images must share "
+                "the same dimensions and affine."
+            )
+
     selected_mask: NDArray[np.bool_] = np.isin(label_data, ids)
     voxel_count = int(selected_mask.sum())
 
@@ -123,17 +143,7 @@ def select_mask_of_interest(
     overlaid_mask_path_str: str | None = None
     overlay_label_path_str: str | None = None
 
-    if overlay_label_path is not None:
-        overlay_data, overlay_aff, _ = nifti_load(
-            overlay_label_path, role="Overlay label map", dtype=np.int64
-        )
-        if not is_same_grid(label_data.shape, affine, overlay_data.shape, overlay_aff):
-            raise ValueError(
-                f"Grid mismatch between label_path ({label_data.shape[:3]}) and "
-                f"overlay_label_path ({overlay_data.shape[:3]}): both images must share "
-                "the same dimensions and affine."
-            )
-
+    if overlay_label_path is not None and overlay_data is not None:
         overlay_dtype = np.int32 if int(overlay_data.max()) > 32767 else np.int16
         overlaid_arr = np.where(selected_mask, overlay_data, 0).astype(overlay_dtype)
 

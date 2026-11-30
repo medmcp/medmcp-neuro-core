@@ -147,6 +147,35 @@ def test_grid_mismatch_raises(tmp_path: Path) -> None:
         select_mask_of_interest(p_label, label_ids=1, overlay_label_path=p_aff)
 
 
+def test_bad_overlay_writes_nothing(tmp_path: Path) -> None:
+    """A mismatched or missing overlay is refused before any output is written."""
+    p_label = nifti_save(np.ones((4, 4, 4), dtype=np.int16), _AFFINE_2MM, tmp_path / "lab.nii.gz")
+    p_shape = nifti_save(np.ones((5, 4, 4), dtype=np.int16), _AFFINE_2MM, tmp_path / "shape.nii.gz")
+    out = tmp_path / "out"
+
+    with pytest.raises(ValueError, match="Grid mismatch"):
+        select_mask_of_interest(p_label, label_ids=1, overlay_label_path=p_shape, output_dir=out)
+    with pytest.raises(FileNotFoundError):
+        select_mask_of_interest(
+            p_label, label_ids=1, overlay_label_path=tmp_path / "missing.nii.gz", output_dir=out
+        )
+    assert not out.exists() or not any(out.iterdir())
+
+
+def test_long_selections_get_distinct_names(tmp_path: Path) -> None:
+    """More than five IDs: different selections never share an output file name."""
+    arr = np.arange(1, 65, dtype=np.int16).reshape((4, 4, 4))
+    label_path = nifti_save(arr, _AFFINE_2MM, tmp_path / "sub-01_dseg.nii.gz")
+
+    a = select_mask_of_interest(label_path, label_ids=[1, 2, 3, 4, 5, 6])
+    b = select_mask_of_interest(label_path, label_ids=[1, 2, 7, 8, 9, 10])
+    a_again = select_mask_of_interest(label_path, label_ids=[1, 2, 3, 4, 5, 6])
+
+    assert a["selected_mask_path"] != b["selected_mask_path"]
+    assert a["selected_mask_path"] == a_again["selected_mask_path"]
+    assert "plus-4" in Path(a["selected_mask_path"]).name
+
+
 def test_invalid_label_ids_raises(tmp_path: Path) -> None:
     """Empty or non-positive label_ids raise ValueError."""
     p_label = nifti_save(np.ones((4, 4, 4), dtype=np.int16), _AFFINE_2MM, tmp_path / "lab.nii.gz")
