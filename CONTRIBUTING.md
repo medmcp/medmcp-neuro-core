@@ -139,7 +139,28 @@ This package follows [Semantic Versioning](https://semver.org) (`MAJOR.MINOR.PAT
 - **MINOR** — a new tool, a new optional parameter, or another backward-compatible addition.
 - **PATCH** — backward-compatible bug fixes and internal changes.
 
-The version lives in `pyproject.toml`. Record every notable change under the `[Unreleased]` heading in [CHANGELOG.md](CHANGELOG.md) (the format follows [Keep a Changelog](https://keepachangelog.com)). On release, `[Unreleased]` is renamed to the new version with a date and the release commit is tagged `vMAJOR.MINOR.PATCH`.
+The version lives in `pyproject.toml` and nowhere else: `__version__`, the image's `org.opencontainers.image.version` label and the version the MCP server reports in its handshake are all read from it. Record every notable change under the `[Unreleased]` heading in [CHANGELOG.md](CHANGELOG.md) (the format follows [Keep a Changelog](https://keepachangelog.com)). On release, `[Unreleased]` is renamed to the new version with a date and the release commit is tagged `vMAJOR.MINOR.PATCH`.
+
+Releasing, step by step (release tags are protected: an org admin pushes them):
+
+1. Open a PR that sets `version` in `pyproject.toml`, runs `uv lock` (the lock records
+   the project's own version, and the image build's `uv sync --frozen` fails on a
+   mismatch) and renames `[Unreleased]` in CHANGELOG.md to `[X.Y.Z] - YYYY-MM-DD`;
+   rebase-merge it.
+2. Tag that commit on `main` and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. The image workflow first checks that the tag matches `pyproject.toml`, that CHANGELOG
+   has a non-empty section for it and that the commit is on `main`; any mismatch stops
+   the release before an image exists. It then builds the tag and publishes
+   `ghcr.io/medmcp/neuro-core:X.Y.Z`, `:X.Y` (newest patch) and `:latest` (multi-arch) next
+   to `:<sha>`, signs them (Sigstore keyless, by digest) and opens the GitHub Release
+   with that CHANGELOG section as its notes. `:main` is left as it is.
+4. Pin the core's catalogue entry to `:X.Y.Z` (or `:X.Y` to follow patch releases).
+
+A pre-release tag (`vX.Y.Z-rc1`) is checked against `X.Y.Z`, publishes only its own tag
+(`:X.Y.Z-rc1`) and is marked as a pre-release; it does not move `:X.Y` or `:latest`.
+Release tags are never overwritten: to roll `:latest` back, point it at an older release
+with `docker buildx imagetools create -t ghcr.io/medmcp/neuro-core:latest
+ghcr.io/medmcp/neuro-core:X.Y.Z`.
 
 ## Recognizing contributions
 
