@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `select_mask_of_interest`: filter a segmentation or lesion instance map (`.nii`, `.nii.gz`, or `.mgz`) to keep one or more requested positive integer label IDs while preserving original label values (no binarization or merging), with optional overlay onto a separate multi-class segmentation map on the same voxel grid (writing `<stem>_label-<ids>_dseg.nii.gz` and, when `overlay_label_path` is provided, `<stem>_label-<ids>_overlay_dseg.nii.gz`). Designed primarily for lesion selection in `medmcp-neuro-cancer`, and also applicable to MS lesion maps or FastSurfer brain region parcellations in `medmcp-neuro-core`.
 - Releases: pushing `vX.Y.Z` checks the tag against `pyproject.toml` and CHANGELOG, publishes `:X.Y.Z`, `:X.Y` and `:latest` (signed, with a GitHub Release); the image and the MCP handshake report the stack's version. Before, only `:main` existed, `__version__` said 0.0.0 and the server reported the mcp library's version.
 - `register_to_template`: `template_name` selects the 1 mm MNI template, `MNI152NLin2009cAsym` (default, unchanged) or `MNI152NLin6Asym` (brain-tumour workflows); the output's BIDS space label follows it. Both are baked into the image, full-head and skull-stripped.
 - Every tool declares its effect (read-only, writes new files, destructive) for MedMCP's approval card.
