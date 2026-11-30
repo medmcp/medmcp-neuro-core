@@ -1,5 +1,5 @@
 [build-system]
-requires = ["uv_build>=0.11.6,<0.13"]
+requires = ["uv_build>=0.11.6,<0.14"]
 build-backend = "uv_build"
 
 [project]
@@ -35,7 +35,7 @@ dependencies = [
     # relaxed in override-dependencies below.
     "eclare==1.0.1",
     "hd-bet>=2.0.1",
-    "mcp>=1.0",
+    "mcp>=1.19,<2",
     "smore==4.0.5",
     # lesion_frequency_map figure (BSD-3); [plotting] pulls matplotlib.
     "nilearn[plotting]>=0.11",
