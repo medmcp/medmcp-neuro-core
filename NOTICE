@@ -28,7 +28,9 @@ underlying methods (see the "Citation" section of README.md).
     doi:10.1038/s41598-021-87564-6
 
   - FastSurfer (segment_brain) — deep-learning whole-brain segmentation
-    (FastSurferVINN, seg-only; no FreeSurfer license required).
+    (FastSurferVINN; no FreeSurfer license required), its corpus-callosum module
+    (checkpoints baked as well) and, with surfaces=True, its surface pipeline
+    (recon-surf), which runs the FreeSurfer programs below.
     Apache-2.0. https://github.com/Deep-MI/FastSurfer
     Cite: Henschel et al., "FastSurfer - A fast and accurate deep learning based
     neuroimaging pipeline", NeuroImage 219:117012 (2020).
@@ -36,6 +38,94 @@ underlying methods (see the "Citation" section of README.md).
     Henschel et al., "FastSurferVINN: Building resolution-independence into deep
     learning segmentation methods", NeuroImage 251:118933 (2022).
     doi:10.1016/j.neuroimage.2022.118933
+
+  - ECLARE (super_resolve, method="eclare") — self-supervised through-plane
+    super-resolution of anisotropic MRI. No weights (trained per image).
+    GPL-3.0. https://github.com/sremedios/ECLARE (PyPI: eclare 1.0.1)
+    Shipped unmodified in the container image as a separate program: the
+    super_resolve tool runs its `run-eclare` command in a subprocess and does
+    not import it. Corresponding source: the PyPI sdist and the GitHub
+    repository above; the installed pure-Python source is also in the image.
+    Cite: Remedios et al., "ECLARE: efficient cross-planar learning for
+    anisotropic resolution enhancement", Journal of Medical Imaging 13(2):024001
+    (2026). doi:10.1117/1.JMI.13.2.024001
+
+  - SMORE v4 (super_resolve, method="smore") — self-supervised anti-aliasing and
+    super-resolution of anisotropic MRI. No weights (trained per image).
+    Apache-2.0, as declared in the package metadata (setup.py) of
+    https://gitlab.com/iacl/smore tag v4.0.5; the repository ships no LICENSE
+    file. Its helper packages resize (v0.3.0, https://gitlab.com/iacl/resize)
+    and degrade (v0.4.0, https://gitlab.com/iacl/degrade) are MIT,
+    Copyright 2021 Shuo Han. ECLARE's helper radifox-utils
+    (https://github.com/jh-mipc/radifox-utils) is Apache-2.0 and sigpy-lite is
+    BSD.
+    Cite: Zhao et al., "SMORE: A Self-Supervised Anti-Aliasing and
+    Super-Resolution Algorithm for MRI Using Deep Learning", IEEE Transactions on
+    Medical Imaging 40(3):805-817 (2021). doi:10.1109/TMI.2020.3037187
+    Remedios et al., "Self-supervised super-resolution for anisotropic MR images
+    with and without slice gap", SASHIMI 2023, LNCS, pp. 118-128 (2023).
+    doi:10.1007/978-3-031-44689-4_12
+
+------------------------------------------------------------------------------
+FreeSurfer (modified)
+------------------------------------------------------------------------------
+
+The published container image contains FreeSurfer and the components below, in
+/opt/freesurfer. Each remains under its own license. No FreeSurfer licence key is
+included: the tools use the user's own key from the workspace, by path, at run time.
+
+  - FreeSurfer 8.2.0 (run_recon_all, recon_all_status, freesurfer_stats, and the
+    FreeSurfer programs FastSurfer's surface pipeline runs for
+    segment_brain(surfaces=True)) -- cortical surface reconstruction, cortical
+    thickness and parcellation, subcortical segmentation (recon-all).
+    FreeSurfer Software License Agreement, Version 1.0 (February 2011),
+    The General Hospital Corporation (MGH). https://surfer.nmr.mgh.harvard.edu/
+    Source: https://github.com/freesurfer/freesurfer (tag v8.2.0, commit d932c45b)
+    The full licence text, prefaced as its Part B.1(b) requires, is in
+    licenses/FreeSurfer-LICENSE.txt and in the image at
+    /opt/freesurfer/LICENSE-FreeSurfer.txt. FreeSurfer's own copyright and
+    attribution notices are kept as distributed.
+
+    THIS IS A MODIFIED VERSION OF FREESURFER (Part B.1(d)). It is not the
+    original FreeSurfer distribution and is not endorsed by MGH or the FreeSurfer
+    developers:
+      * linux/amd64: the official freesurfer_ubuntu24-8.2.0_amd64.deb, with many
+        programs and data removed (GUIs, MATLAB-runtime tools, diffusion, FS-FAST,
+        bundled FSL/AFNI/DCMTK, the Python 3.8 environment, deep-learning models,
+        MNI/MINC tools, group-analysis atlases, subjects except fsaverage), and
+        talairach_avi with its 4dfp programs and atlases added, built by MedMCP
+        from the FreeSurfer source (the official 8.2.0 Ubuntu 24 package lacks
+        them).
+      * linux/arm64: the same, and in addition every program replaced by an
+        aarch64 build made by MedMCP from the FreeSurfer v8.2.0 source (x86-only
+        compiler flags removed, FreeSurfer's -DARM64 switch set, Fortran
+        subprojects built with GCC 13 legacy flags, a Martinos-internal post-build
+        step disabled, binaries stripped). FreeSurfer has no official Linux arm64
+        build.
+    Each image says so in /opt/freesurfer/MEDMCP-MODIFIED.txt, in the version
+    recon-all reports (ending in -medmcp-modified) and in its label
+    org.medmcp.freesurfer.modified=true. The build recipe is the Dockerfile's
+    FreeSurfer stages and docker/ in this repository.
+    Cite: Fischl B., "FreeSurfer", NeuroImage 62(2):774-781 (2012),
+    doi:10.1016/j.neuroimage.2012.01.021, and the method papers listed in the
+    "Citation" section of README.md.
+
+  - Third-party components distributed with FreeSurfer (VXL, NetCDF, libjpeg,
+    JSON, dcm2niix and others) -- their licence files are kept, as FreeSurfer
+    ships them, in /opt/freesurfer/docs/license.*.txt.
+
+  - ITK 5.4.0 (linux/arm64 image only; linked statically into the FreeSurfer
+    programs) -- Insight Toolkit. Apache-2.0.
+    https://github.com/InsightSoftwareConsortium/ITK
+    Licence and notice: /opt/freesurfer/docs/license.itk.txt, notice.itk.txt.
+
+  - Reference BLAS and LAPACK (linux/arm64 image only; linked statically into
+    the Fortran-based FreeSurfer programs) -- BSD-style licences, copied from
+    Ubuntu's packages to /opt/freesurfer/docs/license.blas.txt and
+    license.lapack.txt.
+
+  - ITK 5.3 runtime (linux/amd64 image only; the official FreeSurfer programs
+    link it) -- Ubuntu 24.04 package libinsighttoolkit5.3. Apache-2.0.
 
 ------------------------------------------------------------------------------
 Standard-space templates
@@ -53,10 +143,56 @@ Standard-space templates
     doi:10.1038/s41592-022-01681-2
 
 ------------------------------------------------------------------------------
+Brain atlases (lesion_load_by_atlas)
+------------------------------------------------------------------------------
+
+Baked into the published container image under
+/root/.medmcp_neuro_core/atlases/<name>/, each with an ATTRIBUTION.txt (source
+URL, SHA-256, licence, changes) and the upstream licence file where one is
+shipped. Only atlases whose licence permits redistribution are included; the
+JHU (ICBM-DTI-81, white-matter tractography), FSL XTRACT, Juelich, Brainnetome
+and Julich-Brain atlases are deliberately NOT bundled.
+
+  - Pandora white matter atlas, TractSeg bundle set (pandora_tractseg).
+    CC BY 4.0. https://github.com/MASILab/Pandora-WhiteMatterAtlas
+    (commit 2caf44296666c13aa5c4d7d1c88d14fe553d9553), also on NITRC
+    (https://www.nitrc.org/projects/pandora_atlas).
+    Changes: the 4-D TractSeg.nii.gz is split into one 3-D file per bundle;
+    values are unchanged.
+    Cite: Hansen et al., "Pandora: 4-D white matter bundle population-based
+    atlases derived from diffusion MRI fiber tractography", Neuroinformatics
+    19:447-460 (2021). doi:10.1007/s12021-020-09497-1
+    Built from Human Connectome Project (WU-Minn Consortium, 1U54MH091657),
+    BLSA and Vanderbilt data.
+
+  - HCP1065 population-probability tract atlas (hcp1065).
+    CC BY-SA 4.0 (share-alike applies to these atlas files only, which are
+    redistributed unmodified). https://github.com/frankyeh/data-atlas
+    (release "hcp1065", hcp1065_prob_coverage_nifti.zip).
+    Cite: Yeh FC, "Population-based tract-to-region connectome of the human
+    brain and its hierarchical topology", Nat Commun 13:4933 (2022).
+    doi:10.1038/s41467-022-32595-4
+    Data were provided in part by the Human Connectome Project, WU-Minn
+    Consortium (Principal Investigators: David Van Essen and Kamil Ugurbil;
+    1U54MH091657) funded by the 16 NIH Institutes and Centers that support the
+    NIH Blueprint for Neuroscience Research; and by the McDonnell Center for
+    Systems Neuroscience at Washington University.
+
+  - Schaefer 2018 cortical parcellations, 100/200/400 parcels, 7 networks
+    (schaefer2018_100, schaefer2018_200, schaefer2018_400), MNI152NLin2009cAsym
+    versions from TemplateFlow.
+    MIT. Copyright (c) 2016 Computational Brain Imaging Group (CBIG).
+    https://github.com/ThomasYeoLab/CBIG
+    Cite: Schaefer et al., "Local-Global Parcellation of the Human Cerebral
+    Cortex from Intrinsic Functional Connectivity MRI", Cerebral Cortex
+    28(9):3095-3114 (2018). doi:10.1093/cercor/bhx179
+
+------------------------------------------------------------------------------
 Bundled libraries
 ------------------------------------------------------------------------------
 
 The Python libraries redistributed inside the container image — including
-PyTorch, nnU-Net (the engine HD-BET builds on), nibabel, and their transitive
+PyTorch, nnU-Net (the engine HD-BET builds on), nibabel, nilearn (BSD-3, the
+lesion_frequency_map figure), and their transitive
 dependency closure — each remain under their own license; the full license texts
 travel with each package's distribution.
