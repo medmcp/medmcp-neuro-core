@@ -7,6 +7,8 @@ Notable, user-visible changes to medmcp-neuro-core. Format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-30
+
 ### Added
 
 - FreeSurfer: `run_recon_all` runs recon-all (FreeSurfer 8.2.0, in the image) as a background job, about an hour per scan; needs your free FreeSurfer licence.
