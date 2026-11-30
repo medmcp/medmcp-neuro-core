@@ -24,10 +24,10 @@ import subprocess
 import sys
 import tempfile
 import time
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from medmcp_neuro_core import __version__
 from medmcp_neuro_core.tools._neuro import nii_stem, require_image
 from medmcp_neuro_core.tools.freesurfer._env import freesurfer_env, freesurfer_home
 from medmcp_neuro_core.tools.freesurfer._license import find_license
@@ -405,13 +405,6 @@ def _save_float32(arr: Any, template: Any, path: Path) -> None:
     out = nib.Nifti1Image(arr.astype(np.float32), template.affine, header)
     out.header.set_slope_inter(1.0, 0.0)  # pyright: ignore[reportUnknownMemberType]
     nib.save(out, str(path))  # pyright: ignore[reportUnknownMemberType]
-
-
-def _package_version() -> str:
-    try:
-        return version("medmcp-neuro-core")
-    except PackageNotFoundError:
-        return "unknown"
 
 
 # ── resolving the inputs ───────────────────────────────────────────────────────
@@ -918,7 +911,7 @@ def _average_group(
     elapsed = round(time.monotonic() - started, 1)
     log: JsonDict = {
         "tool": "average_repeats",
-        "package": f"medmcp-neuro-core {_package_version()}",
+        "package": f"medmcp-neuro-core {__version__}",
         "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "inputs": [
             {
