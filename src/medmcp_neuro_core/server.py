@@ -4,6 +4,7 @@ from importlib.resources import files as _pkg_files
 
 from mcp.server.fastmcp import FastMCP
 
+from medmcp_neuro_core import __version__
 from medmcp_neuro_core.effects import tool_effect
 from medmcp_neuro_core.tools.atlas import lesion_frequency_map, lesion_load_by_atlas, list_atlases
 from medmcp_neuro_core.tools.freesurfer.recon import recon_all_status, run_recon_all
@@ -15,6 +16,10 @@ from medmcp_neuro_core.tools.skull_strip import skull_strip, warmup
 from medmcp_neuro_core.tools.super_resolution import super_resolve
 
 mcp = FastMCP("medmcp-neuro-core")
+
+# Report this stack's own version in the MCP handshake (serverInfo.version). FastMCP
+# takes no version argument and otherwise reports the mcp library's version.
+mcp._mcp_server.version = __version__  # pyright: ignore[reportPrivateUsage]
 
 mcp.add_tool(skull_strip, **tool_effect("writes_new"))
 mcp.add_tool(warmup, **tool_effect("read_only"))
