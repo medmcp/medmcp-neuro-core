@@ -115,8 +115,8 @@ def test_default_download_uses_full_template_url(tmp_path: Path) -> None:
 def test_nlin6asym_cache_hit_and_download(tmp_path: Path) -> None:
     """name='MNI152NLin6Asym' resolves and caches the NLin6Asym template."""
     cache_dir = tmp_path / "cache"
-    expected_full = cache_dir / _tmpl._MNI152_BRATS_FILENAME  # type: ignore[reportPrivateUsage]
-    expected_brain = cache_dir / _tmpl._MNI152_BRATS_BRAIN_FILENAME  # type: ignore[reportPrivateUsage]
+    expected_full = cache_dir / _tmpl._MNI152_NLIN6_FILENAME  # type: ignore[reportPrivateUsage]
+    expected_brain = cache_dir / _tmpl._MNI152_NLIN6_BRAIN_FILENAME  # type: ignore[reportPrivateUsage]
     with (
         patch.object(_tmpl, "_CACHE_DIR", cache_dir),
         patch.object(urllib.request, "urlretrieve") as mock_dl,

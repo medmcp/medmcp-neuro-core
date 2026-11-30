@@ -21,14 +21,14 @@ _MNI152_BRAIN_URL = (
     "tpl-MNI152NLin2009cAsym_res-01_desc-brain_T1w.nii.gz"
 )
 
-_MNI152_BRATS_FILENAME = "MNI152NLin6Asym_res-01_T1w.nii.gz"
-_MNI152_BRATS_BRAIN_FILENAME = "MNI152NLin6Asym_res-01_desc-brain_T1w.nii.gz"
+_MNI152_NLIN6_FILENAME = "MNI152NLin6Asym_res-01_T1w.nii.gz"
+_MNI152_NLIN6_BRAIN_FILENAME = "MNI152NLin6Asym_res-01_desc-brain_T1w.nii.gz"
 
-_MNI152_BRATS_URL = (
+_MNI152_NLIN6_URL = (
     "https://templateflow.s3.amazonaws.com/tpl-MNI152NLin6Asym/"
     "tpl-MNI152NLin6Asym_res-01_T1w.nii.gz"
 )
-_MNI152_BRATS_BRAIN_URL = (
+_MNI152_NLIN6_BRAIN_URL = (
     "https://templateflow.s3.amazonaws.com/tpl-MNI152NLin6Asym/"
     "tpl-MNI152NLin6Asym_res-01_desc-brain_T1w.nii.gz"
 )
@@ -36,8 +36,8 @@ _MNI152_BRATS_BRAIN_URL = (
 _TEMPLATES: dict[tuple[TemplateName, bool], tuple[str, str]] = {
     ("MNI152NLin2009cAsym", False): (_MNI152_FILENAME, _MNI152_URL),
     ("MNI152NLin2009cAsym", True): (_MNI152_BRAIN_FILENAME, _MNI152_BRAIN_URL),
-    ("MNI152NLin6Asym", False): (_MNI152_BRATS_FILENAME, _MNI152_BRATS_URL),
-    ("MNI152NLin6Asym", True): (_MNI152_BRATS_BRAIN_FILENAME, _MNI152_BRATS_BRAIN_URL),
+    ("MNI152NLin6Asym", False): (_MNI152_NLIN6_FILENAME, _MNI152_NLIN6_URL),
+    ("MNI152NLin6Asym", True): (_MNI152_NLIN6_BRAIN_FILENAME, _MNI152_NLIN6_BRAIN_URL),
 }
 
 
