@@ -404,9 +404,9 @@ def long_steps(request: JsonDict) -> list[tuple[str, list[str]]]:
 
     As FreeSurfer's samseg-long: the first contrast is each time point's reference;
     the others are registered to it (mri_coreg, rigid); mri_robust_template builds
-    an unbiased base from the references (median, outlier sensitivity 4.685, as
-    fsr-longpreproc); every contrast is resampled into the base (cubic); SAMSEG's
-    longitudinal model then runs on the resampled time points.
+    an unbiased base from the references (median, outlier sensitivity 4.685 and
+    intensity scaling, as fsr-longpreproc); every contrast is resampled into the
+    base (cubic); SAMSEG's longitudinal model then runs on the resampled time points.
     """
     pre = _preproc(request)
     threads = str(request["threads"])
@@ -448,6 +448,11 @@ def long_steps(request: JsonDict) -> list[tuple[str, list[str]]]:
                 "1",
                 "--sat",
                 "4.685",
+                # Intensity scaling between sessions, as fsr-longpreproc: without it the
+                # registration of sessions from different scanners can fail outright.
+                "--iscale",
+                "--iscaleout",
+                *[str(pre / _tp(t) / "to_base.scale") for t in range(len(tps))],
                 "--allow-diff-vox-size",
             ],
         )
