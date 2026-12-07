@@ -137,12 +137,13 @@ texts and the exact source are in /opt/samseg/licenses/.
 
   - samseg (Sequence-Adaptive Multimodal SEGmentation), with its atlas and
     lesion model -- the standalone package FreeSurfer 8.2.0 uses.
-    MIT (as declared in the package's setup.cfg; the repository has no separate
-    licence file). Koen Van Leemput, Oula Puonti, Juan Eugenio Iglesias,
+    MIT, as declared in the setup.cfg of freesurfer/samseg at commit 2ce2b6b
+    (the repository has no LICENSE file). Koen Van Leemput, Oula Puonti, Juan Eugenio Iglesias,
     Stefano Cerri. https://github.com/freesurfer/samseg
     Source: commit 2ce2b6be69f2954ea704e593a5be79c284a3a8c3, unchanged except
     that the x86-only compiler flags (-msse2 -mfpmath=sse) are removed from its
-    CMake files so it builds on aarch64.
+    CMake files so it builds on aarch64, and that gems/CMakeLists.txt links
+    gzstream as the shared library below instead of compiling it in.
     Cite: Puonti O, Iglesias JE, Van Leemput K, NeuroImage 143:235-249 (2016),
     doi:10.1016/j.neuroimage.2016.09.011; for lesions Cerri S, et al.,
     NeuroImage 225:117471 (2021), doi:10.1016/j.neuroimage.2020.117471; for
@@ -150,8 +151,18 @@ texts and the exact source are in /opt/samseg/licenses/.
     doi:10.1016/j.nicl.2023.103354.
 
   - Compiled into samseg's bindings (samseg/gems/gemsbindings): ITK 5.4.0
-    (Apache-2.0, statically linked), pybind11 (BSD-3-Clause) and gzstream
-    (LGPL-2.1, gems/gzstream.{h,C}; source at the samseg commit above).
+    (Apache-2.0, statically linked) and pybind11 (BSD-3-Clause).
+
+  - gzstream (LGPL-2.1), gems/gzstream.{h,C} at the samseg commit above,
+    unmodified, built as the shared library /opt/samseg/lib/libgzstream.so.1,
+    which the bindings load at run time; it can be replaced by another build
+    of the same source (see /opt/samseg/licenses/SOURCE.txt).
+
+  - run_samseg_long registers the sessions with FreeSurfer's programs
+    (mri_coreg, mri_robust_template, mri_vol2vol, mri_concatenate_lta), which
+    run under the FreeSurfer Software License and the user's own FreeSurfer
+    licence file (see FreeSurfer above). Cross-sectional run_samseg runs no
+    FreeSurfer program and needs no licence file.
 
   - Python dependencies in /opt/samseg, pinned in docker/samseg-requirements.txt:
     TensorFlow 2.17 (CPU; Apache-2.0) for the lesion model, surfa (MIT), numpy,

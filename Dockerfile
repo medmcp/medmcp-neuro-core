@@ -239,17 +239,30 @@ RUN git clone https://github.com/freesurfer/samseg.git samseg \
     && files="gems/CMakeLists.txt samseg/cxx/CMakeLists.txt" \
     && for f in $files; do grep -q -- " -msse2 -mfpmath=sse" "$f"; done \
     && sed -i 's/ -msse2 -mfpmath=sse//' $files \
+    # gzstream (LGPL-2.1) as a shared library of its own, /opt/samseg/lib/libgzstream.so.1,
+    # which the bindings load at run time (replaceable), instead of compiling it into them.
+    && mkdir -p /opt/samseg/lib \
+    && g++ -O2 -fPIC -shared -Wl,-soname,libgzstream.so.1 -I gems -I /opt/itk/include/ITK-5.4 gems/gzstream.C -lz \
+        -o /opt/samseg/lib/libgzstream.so.1 \
+    && ln -s libgzstream.so.1 /opt/samseg/lib/libgzstream.so \
+    && test "$(grep -c '^  gzstream.C$' gems/CMakeLists.txt)" = 2 \
+    && sed -i '/^  gzstream.C$/d' gems/CMakeLists.txt \
+    && sed -i 's|^target_link_libraries(\(kvlGEMSCommon[_a-z]*\) |target_link_libraries(\1 /opt/samseg/lib/libgzstream.so |' \
+        gems/CMakeLists.txt \
+    && test "$(grep -c 'libgzstream.so' gems/CMakeLists.txt)" = 2 \
     && git update-index --assume-unchanged $files \
-    # Licences of what the compiled bindings contain besides SAMSEG (MIT): ITK (above),
-    # pybind11 (BSD-3) and gzstream (LGPL-2.1, in gems/), with the source they came from.
+    # Licences of what the compiled bindings contain or load besides SAMSEG (MIT): ITK
+    # (above), pybind11 (BSD-3) and gzstream (LGPL-2.1, in gems/), with their source.
     && cp pybind11/LICENSE /opt/samseg-licenses/license.pybind11.txt \
     && cp /usr/share/common-licenses/LGPL-2.1 /opt/samseg-licenses/license.gzstream-LGPL-2.1.txt \
     && printf '%s\n' \
         "SAMSEG for medmcp-neuro-core: the samseg package (MIT, per its setup.cfg)," \
         "built from https://github.com/freesurfer/samseg commit $SAMSEG_GIT_COMMIT" \
         "with pybind11 at the commit that commit pins, against ITK $ITK_GIT_TAG (static)." \
-        "gems/gzstream.{h,C} (LGPL-2.1) is compiled into samseg/gems/gemsbindings;" \
-        "its source is in that repository at that commit. Build recipe: the" \
+        "gems/gzstream.{h,C} (LGPL-2.1) is built unmodified as the shared library" \
+        "/opt/samseg/lib/libgzstream.so.1, which samseg/gems/gemsbindings loads at run" \
+        "time; replace that file to use another build. Its source is in that" \
+        "repository at that commit (g++ -O2 -fPIC -shared gzstream.C -lz). Build recipe: the" \
         "Dockerfile stage 'samseg' of https://github.com/medmcp/medmcp-neuro-core." \
         > /opt/samseg-licenses/SOURCE.txt
 COPY docker/samseg-requirements.txt docker/samseg-check.py /tmp/
@@ -262,6 +275,15 @@ RUN python3.12 -m venv /opt/samseg \
         || { grep -B2 -A8 -E "error|Error" /src/samseg-build.log | head -80; exit 1; }) \
     && /opt/samseg/bin/pip install --no-cache-dir -q -r /tmp/samseg-requirements.txt \
     && /opt/samseg/bin/pip install --no-cache-dir -q --no-deps /tmp/wheels/samseg-*.whl \
+    # The bindings load gzstream from /opt/samseg/lib and carry none of it themselves.
+    && bindings="$(ls /opt/samseg/lib/python3.12/site-packages/samseg/gems/gemsbindings.*.so)" \
+    # (gzstream.C's functions are undefined there and resolved from libgzstream.so.1;
+    # only the header's inline code is in the bindings.)
+    && readelf -d "$bindings" | grep -E 'NEEDED|RUNPATH' \
+    && readelf -d "$bindings" | grep -q 'NEEDED.*\[libgzstream.so.1\]' \
+    && ldd "$bindings" | grep -q 'libgzstream.so.1 => /opt/samseg/lib/libgzstream.so.1' \
+    && nm -D -C --undefined-only "$bindings" | grep -q 'gzstreambase::open(' \
+    && ! nm -D -C --defined-only "$bindings" | grep -qE 'gzstream(buf|base)::(open|close)\(' \
     && /opt/samseg/bin/pip uninstall -y -q wheel versioneer pip \
     # TensorFlow's C++ headers (320 MB) and the bytecode caches are not needed to run.
     && rm -rf /opt/samseg/lib/python3.12/site-packages/tensorflow/include \
