@@ -287,7 +287,7 @@ jobs:
           stack = json.loads(labels['org.medmcp.stack'])
           assert stack['name'] == 'medmcp-neuro-core', stack
           assert stack['job']['command'] == ['medmcp-neuro-core-job', 'call'], stack
-          assert sorted(stack['job']['tools']) == ['run_recon_all', 'segment_brain'], stack
+          assert sorted(stack['job']['tools']) == ['run_recon_all', 'run_samseg', 'run_samseg_long', 'segment_brain'], stack
           assert labels['org.medmcp.freesurfer.modified'] == 'true', labels
           print('stack label ok:', stack)
           "
