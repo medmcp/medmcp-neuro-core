@@ -84,8 +84,9 @@ RESEARCH_NOTE = (
     "SAMSEG is research software, not approved for clinical use; its volumes are not a diagnosis."
 )
 TIME_NOTE = (
-    "SAMSEG takes about 10 to 20 minutes per scan with 8 threads, longer with lesion "
-    "segmentation and about that per time point longitudinally."
+    "SAMSEG takes a few minutes for one T1w scan with 8 threads, about 15 to 50 minutes "
+    "with lesion segmentation, and about an hour for two or three time points "
+    "longitudinally. It can use up to about 20 GB of memory on sub-millimetre scans."
 )
 
 
@@ -834,7 +835,7 @@ def run_samseg(
     40 structures from one or more contrasts of any MRI sequence, and estimates the
     intracranial volume (sbTIV) from the segmentation. With ``lesion=True`` it also
     segments white-matter lesions (MS); use a T1w and a FLAIR of the same session.
-    Takes 10 to 20 minutes (longer with lesions); returns at once with a ``job_id``
+    Takes a few minutes (15 to 50 with lesions); returns at once with a ``job_id``
     for recon_all_status. Read the results with samseg_stats when it is done. Needs
     no FreeSurfer licence.
 
@@ -883,7 +884,7 @@ def run_samseg_long(
     then segments all of them jointly with SAMSEG's longitudinal model, which gives
     more consistent volumes over time than separate runs: use it for brain-volume
     change. With ``lesion=True`` it also segments white-matter lesions at each time
-    point. Takes about 15 minutes per time point; returns at once with a ``job_id``
+    point. Takes about an hour for two or three time points; returns at once with a ``job_id``
     for recon_all_status. Read the results with samseg_stats when it is done.
 
     Needs the user's FreeSurfer licence file (the registration runs FreeSurfer's

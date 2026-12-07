@@ -24,8 +24,8 @@ Decide before starting: all but the first run in the background, and some need a
 | Volumes of subcortical structures or DKT cortical parcels, a label map | `segment_brain(...)` (FastSurfer segmentation) | about 1 min on a GPU | none |
 | **Intracranial volume** (sbTIV) for head-size normalisation, e.g. hippocampal volume / ICV | `run_samseg([t1w], output_dir)`, then `samseg_stats` | a few minutes CPU, background | none |
 | Segmentation from **several contrasts** or a non-T1 scan (T2w, FLAIR, clinical sequences) | `run_samseg([t1w, flair, ...], output_dir)` | a few minutes, background | none |
-| **MS: lesion volume** together with brain volumes, lesion-aware (lesions not mislabelled as grey matter) | `run_samseg([t1w, flair], output_dir, lesion=True)` | 10-30 min, background | none |
-| **Brain-volume change over time** (atrophy rate, e.g. MS), lesion volume over time | `run_samseg_long([[t1w_1, flair_1], [t1w_2, flair_2]], output_dir, lesion=True)` | about 15 min per time point, background | FreeSurfer licence (its registration step) |
+| **MS: lesion volume** together with brain volumes, lesion-aware (lesions not mislabelled as grey matter) | `run_samseg([t1w, flair], output_dir, lesion=True)` | 15-50 min, background | none |
+| **Brain-volume change over time** (atrophy rate, e.g. MS), lesion volume over time | `run_samseg_long([[t1w_1, flair_1], [t1w_2, flair_2]], output_dir, lesion=True)` | about 1 h for 2-3 time points, background | FreeSurfer licence (its registration step) |
 | Cortical **thickness**, surface area, surfaces, eTIV, quickly | `segment_brain(..., surfaces=True)` (FastSurfer segmentation + its surface pipeline, recon-surf) | segmentation now, then about **15-30 min** CPU in the background | FreeSurfer licence |
 | The **reference FreeSurfer pipeline** (to match published FreeSurfer studies, or the user asks for FreeSurfer / recon-all) | `run_recon_all(t1_path)` | about **1 h** per scan (8 threads), background | FreeSurfer licence |
 
@@ -104,6 +104,9 @@ Decide before starting: all but the first run in the background, and some need a
   for the others, i.e. `[0, 1]` for T1w + FLAIR; change it only if the user asks.
   T1w alone works but is much less reliable (the result warns). The lesion volume is
   `lesion_volume_mm3` in samseg_stats, the label `Lesions` in the segmentation.
+  SAMSEG's lesion volumes can be well below an expert's manual segmentation, and on
+  thick-slice FLAIR (3 mm or more) small lesions are missed: compare lesion volumes only
+  within one pipeline and one protocol, and say so.
 - **Longitudinal.** `run_samseg_long(timepoints, output_dir)` with one list per
   session, in time order, each with the same contrasts in the same order. It
   registers the sessions to an unbiased base and segments them jointly, which makes
@@ -134,7 +137,10 @@ Decide before starting: all but the first run in the background, and some need a
   divided by sbTIV; which structures count is a definition the user should choose
   (state it). For change over time use run_samseg_long and report each time point's
   values; percent change between time points is then simple arithmetic on those
-  values.
+  values. Within one person the head does not change: sbTIV still varies by about 1 %
+  between time points (measurement noise, the size of a year's atrophy), so for
+  within-person change compare raw volumes, and use sbTIV for comparisons between
+  people.
 
 ## Steps (segmentation)
 

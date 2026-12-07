@@ -171,7 +171,7 @@ Full third-party attribution is in [`NOTICE`](NOTICE).
 
 ### Hardware requirements
 
-`skull_strip` supports CPU (TTA disabled) and GPU (`device="cuda"` for NVIDIA, `device="mps"` for Apple Silicon), and is substantially faster on GPU. `register_to_template`, `coregister`, and `apply_transform` call ANTsPy, which is installed automatically as a package dependency and is CPU-only; registration time varies with image size and hardware — `syn` is significantly slower than the other transform types. `segment_brain` (FastSurfer) auto-detects the device (`device="auto"`) and is substantially faster on a GPU (`cuda`/`mps`) than on CPU. `super_resolve` (ECLARE/SMORE) trains a network per image and in practice needs an NVIDIA GPU (see the `super-resolution` skill for measured runtimes). CPU has to be requested explicitly and takes many hours. Apple MPS is not supported upstream. `run_recon_all` (about 1 h per scan with 8 threads) and FastSurfer's surface pipeline (`segment_brain(surfaces=True)`, 15-30 min after the one-minute GPU segmentation) are CPU-only (see Validation below); peak memory about 3 GB per run, about 0.3 GB of disk per subject. `average_repeats` is CPU-only: seconds for a plain mean, minutes for `register="rigid"`.
+`skull_strip` supports CPU (TTA disabled) and GPU (`device="cuda"` for NVIDIA, `device="mps"` for Apple Silicon), and is substantially faster on GPU. `register_to_template`, `coregister`, and `apply_transform` call ANTsPy, which is installed automatically as a package dependency and is CPU-only; registration time varies with image size and hardware — `syn` is significantly slower than the other transform types. `segment_brain` (FastSurfer) auto-detects the device (`device="auto"`) and is substantially faster on a GPU (`cuda`/`mps`) than on CPU. `super_resolve` (ECLARE/SMORE) trains a network per image and in practice needs an NVIDIA GPU (see the `super-resolution` skill for measured runtimes). CPU has to be requested explicitly and takes many hours. Apple MPS is not supported upstream. `run_recon_all` (about 1 h per scan with 8 threads) and FastSurfer's surface pipeline (`segment_brain(surfaces=True)`, 15-30 min after the one-minute GPU segmentation) are CPU-only (see Validation below); peak memory about 3 GB per run, about 0.3 GB of disk per subject. SAMSEG (`run_samseg`, `run_samseg_long`) is CPU-only: minutes for one T1w scan, up to about an hour with lesions or longitudinally, up to about 20 GB of memory on sub-millimetre scans (see Validation (SAMSEG)). `average_repeats` is CPU-only: seconds for a plain mean, minutes for `register="rigid"`.
 
 ### Background jobs
 
@@ -218,6 +218,34 @@ job (`--network none`, capabilities dropped, non-root, the licence mounted read-
 
 One subject, not a validation against the official x86_64 build: an amd64 run of the
 same scan is the next comparison to make.
+
+### Validation (SAMSEG)
+
+Open data only, on the same DGX Spark (arm64; its cores differ in speed, so runtimes
+vary about threefold), each run as a MedMCP core runs a job, 8 threads:
+
+- **`run_samseg`, T1w only** (5 IXI scans, 4 OpenNeuro ds004869 scans): 2 to 3 min
+  each. sbTIV 1.21 to 1.66 L, all in the adult range. Against FreeSurfer eTIV: IXI002
+  -4.3 % (recon-all above); ds004869 +0.7, +4.4 and +5.3 % (FreeSurfer 7.4.1 eTIV from
+  the dataset's derivatives); on its fourth scan the shipped eTIV is implausible
+  (BrainSegVol-to-eTIV 1.02) and sbTIV is not. IXI002 hippocampus 4,051 / 4,116 mm³
+  (recon-all 3,975 / 4,146).
+- **`run_samseg(lesion=True)`, FLAIR + T1w** (open_ms_data cross-sectional,
+  patients 1-6, against the consensus lesion masks): 11 to 46 min each. Lesion volume
+  13.8, 0.15, 0.0, 13.1, 14.0, 28.1 mL against 31.5, 1.4, 1.1, 40.7, 30.2, 50.0 mL
+  manual; Dice 0.51, 0.19, 0.00, 0.44, 0.63, 0.65. SAMSEG finds the large lesion loads
+  at a third to a half of the manual volume and misses the small ones (repeatable:
+  patient 5 rerun 14.05 mL, Dice 0.632). Peak memory up to about
+  20 GB on these sub-millimetre scans.
+- **`run_samseg_long(lesion=True)`**, T1w + FLAIR: open_ms_data longitudinal patients
+  1 and 2 (2 sessions, 3-4 mm slices; 68 and 74 min) and MSLesSeg P1 (3 sessions;
+  75 min). Brain volume (all tissue labels incl. lesions, without CSF, ventricles,
+  choroid plexus, vessels) changed by -0.73 % (203 days) and +0.44 % (283 days), and
+  -0.55 / -1.23 % over MSLesSeg P1's sessions; sbTIV moved by 0.3 to 1.0 % between
+  sessions. MSLesSeg P1 lesion volume 20.5, 13.4, 14.7 mL against 20.7, 17.9, 15.5 mL
+  manual; on the thick-slice open_ms_data scans SAMSEG found under 2.2 mL of lesions.
+- `samseg_stats` and `recon_all_status` read every run above. Cross-sectional SAMSEG
+  ran with no licence mounted.
 
 ---
 

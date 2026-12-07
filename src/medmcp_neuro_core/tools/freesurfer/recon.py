@@ -578,7 +578,7 @@ _STATUS_RENDER = (
     "estimated_remaining are rough (based on a typical run); say 'about'. A FastSurfer "
     "surface run has no percent_done; give current_step and elapsed (about an hour in "
     "total). A SAMSEG run has no percent_done either; give current_step and elapsed "
-    "(10 to 20 minutes per scan or time point).\n"
+    "(minutes for one T1w scan, up to about an hour with lesions or longitudinally).\n"
     "If status is failed, show error and the recon_all_log path (for SAMSEG, job_log); "
     "the pipeline's own messages are in that log.\n"
     "If status is interrupted, say the run stopped before finishing (its container "
