@@ -836,8 +836,9 @@ def _segment_result(
             "matching row(s) — the 'structure' column uses FastSurfer StructNames such "
             "as Left-Thalamus / Right-Thalamus, and ctx-lh-<parcel> / ctx-rh-<parcel> for "
             "cortex (call list_brain_segmentation_labels for the exact names). The CSV also "
-            "has a final 'BrainSegVol' row (total brain-segmentation volume, mm3) — use it "
-            "to normalise structure volumes by head size when comparing across subjects. If "
+            "has a final 'BrainSegVol' row (total brain-segmentation volume, mm3): brain "
+            "volume, not intracranial volume. To normalise by head size across subjects, "
+            "offer run_samseg for SAMSEG's intracranial volume (sbTIV, no licence). If "
             "the image was registered to a template, offer to warp the label map using "
             "apply_transform with interpolation=NearestNeighbor."
             + (_SURFACES_RENDER if surfaces is not None else "")

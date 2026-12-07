@@ -1,10 +1,12 @@
 r"""``medmcp-neuro-core-job``: the standalone entrypoint for hour-long FreeSurfer runs.
 
-Two tool calls run here, never in the MCP server:
+These tool calls run here, never in the MCP server:
 
 - ``run_recon_all``: FreeSurfer's recon-all (classic stream);
 - ``segment_brain`` with ``surfaces=True``: FastSurfer's surface pipeline
-  (recon-surf), after its segmentation if that is not there yet.
+  (recon-surf), after its segmentation if that is not there yet;
+- ``run_samseg`` / ``run_samseg_long``: SAMSEG, cross-sectional or longitudinal
+  (after registering the time points).
 
 The job needs nothing from the server: it takes the tool call's arguments,
 validates them exactly as the tool does, runs the programs and records its state
@@ -22,6 +24,8 @@ Usage::
 
     medmcp-neuro-core-job call run_recon_all '<JSON arguments>'
     medmcp-neuro-core-job call segment_brain '<JSON arguments with "surfaces": true>'
+    medmcp-neuro-core-job call run_samseg '<JSON arguments>'
+    medmcp-neuro-core-job call run_samseg_long '<JSON arguments>'
 
 Exit code 0 = done, 1 = failed or refused, 2 = bad arguments or already running,
 143 = stopped.
@@ -47,7 +51,7 @@ JsonDict = dict[str, Any]
 
 EXIT_STOPPED = 143
 # The tools whose calls a core may run as a job (as the image label declares).
-JOB_TOOLS = frozenset({"run_recon_all", "segment_brain"})
+JOB_TOOLS = frozenset({"run_recon_all", "segment_brain", "run_samseg", "run_samseg_long"})
 LOG_PREFIX = "[medmcp-neuro-core]"
 # Set by a MedMCP core that runs stack jobs: a JSON file it shows in its jobs list,
 # {"fraction": 0..1, "text": "..."}.
@@ -56,11 +60,18 @@ CORE_PROGRESS_ENV = "MEDMCP_JOB_PROGRESS"
 
 def core_progress(state: JsonDict) -> JsonDict | None:
     """Current step, rough percentage and time left, as the core's jobs list shows it."""
+    from medmcp_neuro_core.tools.freesurfer import samseg
     from medmcp_neuro_core.tools.freesurfer.surfaces import KIND, surf_progress
 
     subject_dir = state.get("request", {}).get("subject_dir")
     if not subject_dir:
         return None
+    if state.get("kind") in samseg.KINDS:
+        fs = samseg.progress(state, Path(str(subject_dir)))
+        if fs["fs_status"] == "done":
+            return {"fraction": 1.0, "text": "done"}
+        step = fs["current_step"] or "starting"
+        return {"fraction": 0.0, "text": f"{samseg.PIPELINES[str(state['kind'])]}: {step}"}
     if state.get("kind") == KIND:
         fs = surf_progress(Path(str(subject_dir)))
         if fs["fs_status"] == "done":
@@ -156,6 +167,7 @@ class _Step:
 
 def _steps(request: JsonDict) -> tuple[str, list[_Step]]:
     """The job's kind and the programs it runs, for a validated request."""
+    from medmcp_neuro_core.tools.freesurfer import samseg
     from medmcp_neuro_core.tools.freesurfer._env import freesurfer_env
     from medmcp_neuro_core.tools.freesurfer.surfaces import (
         KIND,
@@ -164,6 +176,10 @@ def _steps(request: JsonDict) -> tuple[str, list[_Step]]:
         surf_command,
     )
 
+    if request.get("kind") in samseg.KINDS:
+        env = samseg.samseg_env(dict(os.environ), request)
+        steps = [_Step(name, cmd, env) for name, cmd in samseg.job_steps(request)]
+        return str(request["kind"]), steps
     fs_env = freesurfer_env(
         os.environ,
         license_path=str(request["license_path"]),
@@ -191,9 +207,14 @@ def _steps(request: JsonDict) -> tuple[str, list[_Step]]:
 
 def _outcome(kind: str, request: JsonDict, log_path: Path) -> tuple[bool, str, float | None]:
     """(succeeded, error detail, runtime hours) from the programs' own files."""
+    from medmcp_neuro_core.tools.freesurfer import samseg
     from medmcp_neuro_core.tools.freesurfer.surfaces import KIND, surf_errors, surf_progress
 
     subject_dir = Path(str(request["subject_dir"]))
+    if kind in samseg.KINDS:
+        fs = samseg.progress({"kind": kind, "request": request}, subject_dir)
+        detail = " | ".join(samseg.errors(log_path))
+        return fs["fs_status"] == "done", detail or _jobs.read_tail(log_path, 600).strip(), None
     if kind == KIND:
         fs = surf_progress(subject_dir)
         detail = " | ".join(surf_errors(subject_dir))
@@ -254,6 +275,8 @@ def run(request: JsonDict) -> int:
     signal.signal(signal.SIGINT, _on_sigterm)
     threading.Thread(target=job.heartbeat_loop, name="heartbeat", daemon=True).start()
 
+    from medmcp_neuro_core.tools.freesurfer.surfaces import KIND as SURFACES_KIND
+
     try:
         kind, steps = _steps(request)
     except (OSError, RuntimeError, ValueError) as exc:
@@ -288,6 +311,13 @@ def run(request: JsonDict) -> int:
             return 1
         job.update({"status": "running", "step": step.name, "command": step.cmd})
         code = job.proc.wait()
+        if step is not steps[-1] and kind != SURFACES_KIND:
+            # A registration step of a SAMSEG job: the next step needs its output.
+            if code != 0:
+                detail = _jobs.read_tail(log_path, 600).strip()
+                job.finish("failed", 1, error=f"{step.name} exited with code {code}: {detail}")
+                return 1
+            continue
         if step is not steps[-1]:
             # The segmentation can exit non-zero on an optional final step (the
             # corpus-callosum shape measures) after writing everything recon-surf needs.
@@ -317,6 +347,14 @@ def _prepare(tool: str, kwargs: JsonDict) -> JsonDict:
         from medmcp_neuro_core.tools.freesurfer.recon import prepare_recon_all
 
         return validate_call(prepare_recon_all)(**kwargs)
+    if tool == "run_samseg":
+        from medmcp_neuro_core.tools.freesurfer.samseg import prepare_samseg
+
+        return validate_call(prepare_samseg)(**kwargs)
+    if tool == "run_samseg_long":
+        from medmcp_neuro_core.tools.freesurfer.samseg import prepare_samseg_long
+
+        return validate_call(prepare_samseg_long)(**kwargs)
     from medmcp_neuro_core.tools.segmentation import prepare_segment_surfaces
 
     return validate_call(prepare_segment_surfaces)(**kwargs)

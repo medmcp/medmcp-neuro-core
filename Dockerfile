@@ -197,9 +197,83 @@ RUN cp /usr/share/doc/libblas-dev/copyright /opt/freesurfer/docs/license.blas.tx
 FROM scratch AS fs-arm64
 COPY --from=fs-arm64-assemble /opt/freesurfer /opt/freesurfer
 
-# The FreeSurfer tree for this architecture. CI builds this target first, with its own
-# registry cache (see .github/workflows/images.yml).
+# The FreeSurfer tree for this architecture.
 FROM fs-${TARGETARCH} AS freesurfer
+
+# ── 3c. SAMSEG, built from source (both architectures) ──────────────────────────
+# run_samseg / run_samseg_long. SAMSEG is the standalone `samseg` package (MIT) at
+# the commit FreeSurfer 8.2.0 pins (python/requirements-samseg.txt). The official
+# package's copy cannot be used here: its compiled part (gemsbindings) is built for
+# Python 3.12 but sits in the package's Python 3.8, which this image drops anyway,
+# and there is no aarch64 build. So, as for FreeSurfer on arm64: ITK 5.4.0 (static)
+# and samseg's C++ bindings are compiled here, for both architectures alike, into a
+# virtual environment of its own (/opt/samseg) on the image's Python 3.12 with its
+# pinned dependencies (docker/samseg-requirements.txt) -- TensorFlow among them, for
+# the lesion model -- so nothing in /app/.venv changes. The x86-only compiler flags
+# in samseg's CMake files are dropped on both architectures (on x86-64 SSE2 math is
+# the compiler's default anyway). About 10 minutes on 20 cores.
+FROM ubuntu:24.04 AS samseg
+ARG SAMSEG_GIT_COMMIT=2ce2b6be69f2954ea704e593a5be79c284a3a8c3
+ARG ITK_GIT_TAG
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake git ca-certificates python3.12 python3.12-dev python3.12-venv \
+        zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN git clone --depth 1 --branch "$ITK_GIT_TAG" https://github.com/InsightSoftwareConsortium/ITK.git itk \
+    && cmake -S itk -B itk-build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+        -DBUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX=/opt/itk \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DITK_USE_SYSTEM_EIGEN=OFF \
+        -DITK_USE_SYSTEM_ZLIB=ON -DCMAKE_CXX_FLAGS="-Wno-error" > /dev/null \
+    && (cmake --build itk-build -j"$(nproc)" > itk-make.log 2>&1 \
+        || { grep -m 40 -i "error" itk-make.log; exit 1; }) \
+    && cmake --install itk-build > /dev/null \
+    && mkdir -p /opt/samseg-licenses \
+    && cp itk/LICENSE /opt/samseg-licenses/license.itk.txt \
+    && cp itk/NOTICE /opt/samseg-licenses/notice.itk.txt \
+    && rm -rf itk-build itk itk-make.log
+RUN git clone https://github.com/freesurfer/samseg.git samseg \
+    && cd samseg && git checkout "$SAMSEG_GIT_COMMIT" \
+    && git submodule update --init --depth 1 pybind11 \
+    && files="gems/CMakeLists.txt samseg/cxx/CMakeLists.txt" \
+    && for f in $files; do grep -q -- " -msse2 -mfpmath=sse" "$f"; done \
+    && sed -i 's/ -msse2 -mfpmath=sse//' $files \
+    && git update-index --assume-unchanged $files \
+    # Licences of what the compiled bindings contain besides SAMSEG (MIT): ITK (above),
+    # pybind11 (BSD-3) and gzstream (LGPL-2.1, in gems/), with the source they came from.
+    && cp pybind11/LICENSE /opt/samseg-licenses/license.pybind11.txt \
+    && cp /usr/share/common-licenses/LGPL-2.1 /opt/samseg-licenses/license.gzstream-LGPL-2.1.txt \
+    && printf '%s\n' \
+        "SAMSEG for medmcp-neuro-core: the samseg package (MIT, per its setup.cfg)," \
+        "built from https://github.com/freesurfer/samseg commit $SAMSEG_GIT_COMMIT" \
+        "with pybind11 at the commit that commit pins, against ITK $ITK_GIT_TAG (static)." \
+        "gems/gzstream.{h,C} (LGPL-2.1) is compiled into samseg/gems/gemsbindings;" \
+        "its source is in that repository at that commit. Build recipe: the" \
+        "Dockerfile stage 'samseg' of https://github.com/medmcp/medmcp-neuro-core." \
+        > /opt/samseg-licenses/SOURCE.txt
+COPY docker/samseg-requirements.txt /tmp/samseg-requirements.txt
+RUN python3.12 -m venv /opt/samseg \
+    && /opt/samseg/bin/pip install --no-cache-dir -q setuptools wheel versioneer \
+    && cd samseg \
+    && (ITK_DIR=/opt/itk/lib/cmake/ITK-5.4 pybind11_DIR=/src/samseg/pybind11 \
+        /opt/samseg/bin/pip wheel --no-deps --no-build-isolation -w /tmp/wheels . \
+        > /src/samseg-build.log 2>&1 \
+        || { grep -B2 -A8 -E "error|Error" /src/samseg-build.log | head -80; exit 1; }) \
+    && /opt/samseg/bin/pip install --no-cache-dir -q -r /tmp/samseg-requirements.txt \
+    && /opt/samseg/bin/pip install --no-cache-dir -q --no-deps /tmp/wheels/samseg-*.whl \
+    && /opt/samseg/bin/pip uninstall -y -q setuptools wheel versioneer pip \
+    # TensorFlow's C++ headers (320 MB) and the bytecode caches are not needed to run.
+    && rm -rf /opt/samseg/lib/python3.12/site-packages/tensorflow/include \
+    && find /opt/samseg -name '__pycache__' -type d -prune -exec rm -rf {} + \
+    && mv /opt/samseg-licenses /opt/samseg/licenses \
+    && /opt/samseg/bin/python -c "import samseg.gems, surfa, tensorflow.compat.v1, numba, sklearn"
+
+# What CI builds first, with its own registry cache (see .github/workflows/images.yml):
+# the FreeSurfer tree and SAMSEG, which depend only on their pinned inputs.
+FROM scratch AS prebuilt
+COPY --from=freesurfer /opt/freesurfer /opt/freesurfer
+COPY --from=samseg /opt/samseg /opt/samseg
 
 # ── 4. The stack ────────────────────────────────────────────────────────────────
 FROM ${BASE_IMAGE} AS runtime
@@ -207,12 +281,13 @@ FROM ${BASE_IMAGE} AS runtime
 # Stack metadata for one-click install/discovery (read via `docker inspect`).
 #
 # job: a core that runs stack jobs starts `medmcp-neuro-core-job call <tool>
-# <approved arguments>` in a container of its own for the calls that take about an
-# hour -- run_recon_all, and segment_brain with surfaces=True (FastSurfer's surface
-# pipeline) -- so they outlive the chat and the backend pool. The tools ask for a
-# job only for those calls; every other segment_brain call runs as before.
+# <approved arguments>` in a container of its own for the calls that take a quarter
+# of an hour or more -- run_recon_all, segment_brain with surfaces=True (FastSurfer's
+# surface pipeline), run_samseg and run_samseg_long -- so they outlive the chat and
+# the backend pool. segment_brain asks for a job only with surfaces=True; every other
+# segment_brain call runs as before.
 # watch_sec: how long the core watches a new job for an immediate failure.
-LABEL org.medmcp.stack='{"name": "medmcp-neuro-core", "gpu": true, "tool_timeout_sec": 7200, "skills_path": "/app/src/medmcp_neuro_core/skills", "job": {"command": ["medmcp-neuro-core-job", "call"], "tools": ["run_recon_all", "segment_brain"], "watch_sec": 10}}'
+LABEL org.medmcp.stack='{"name": "medmcp-neuro-core", "gpu": true, "tool_timeout_sec": 7200, "skills_path": "/app/src/medmcp_neuro_core/skills", "job": {"command": ["medmcp-neuro-core-job", "call"], "tools": ["run_recon_all", "segment_brain", "run_samseg", "run_samseg_long"], "watch_sec": 10}}'
 LABEL org.medmcp.freesurfer.version="8.2.0" \
       org.medmcp.freesurfer.modified="true"
 
@@ -350,6 +425,9 @@ RUN set -eux; \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=freesurfer /opt/freesurfer /opt/freesurfer
 COPY licenses/FreeSurfer-LICENSE.txt /opt/freesurfer/LICENSE-FreeSurfer.txt
+# SAMSEG (run_samseg, run_samseg_long): its own environment, see stage 3c. Not on
+# PATH image-wide either; the tools call it by its path.
+COPY --from=samseg /opt/samseg /opt/samseg
 # FreeSurfer's environment is NOT set image-wide: FREESURFER_HOME and its bin/ on
 # PATH would change what FastSurfer, ANTs and the other tools find. The tools that
 # run FreeSurfer build it for their own child processes (tools/freesurfer/_env.py).
@@ -365,8 +443,12 @@ RUN set -eu; \
     export FREESURFER_HOME=/opt/freesurfer FS_V8_XOPTS=0 PATH=/opt/freesurfer/bin:$PATH; \
     for p in recon-all talairach_avi imgreg_4dfp t4imgs_4dfp mri_convert mris_make_surfaces \
              mri_ca_register AntsN4BiasFieldCorrectionFs mri_mc mris_place_surface \
-             mris_remesh mri_cc mris_sample_parc mri_segstats; do command -v "$p" > /dev/null; done; \
-    recon-all -version
+             mris_remesh mri_cc mris_sample_parc mri_segstats \
+             mri_robust_template mri_vol2vol mri_concatenate_lta; do command -v "$p" > /dev/null; done; \
+    recon-all -version; \
+    /opt/samseg/bin/run_samseg --help > /dev/null; \
+    /opt/samseg/bin/run_samseg_long --help > /dev/null; \
+    /opt/samseg/bin/python -c "import samseg.gems, tensorflow.compat.v1"
 
 # The source, and the project itself, last: everything above depends only on the
 # lock, so a code change now rebuilds seconds of work instead of the whole image.

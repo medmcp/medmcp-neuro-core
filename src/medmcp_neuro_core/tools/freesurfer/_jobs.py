@@ -225,17 +225,22 @@ def slot_holder(reg: Path, exclude: str | None = None) -> JsonDict | None:
     return active[0] if len(active) >= max_jobs() else None
 
 
-def describe_job(state: JsonDict) -> JsonDict:
-    """What the user needs to know about a running job (no request details)."""
+def pipeline_name(state: JsonDict | None) -> str:
+    """The pipeline a job record is for, as the user reads it."""
+    from medmcp_neuro_core.tools.freesurfer.samseg import PIPELINES
     from medmcp_neuro_core.tools.freesurfer.surfaces import KIND
 
+    kind = str(state.get("kind")) if state else ""
+    if kind == KIND:
+        return "FastSurfer surfaces (recon-surf)"
+    return PIPELINES.get(kind, "FreeSurfer recon-all")
+
+
+def describe_job(state: JsonDict) -> JsonDict:
+    """What the user needs to know about a running job (no request details)."""
     return {
         "job_id": state.get("job_id"),
-        "pipeline": (
-            "FastSurfer surfaces (recon-surf)"
-            if state.get("kind") == KIND
-            else "FreeSurfer recon-all"
-        ),
+        "pipeline": pipeline_name(state),
         "subject_id": state.get("subject_id"),
         "subject_dir": state.get("subject_dir"),
         "status": effective_status(state),

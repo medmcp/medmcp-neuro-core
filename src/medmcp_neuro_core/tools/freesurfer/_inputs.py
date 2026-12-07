@@ -61,7 +61,7 @@ def check_subject_id(subject_id: str) -> str:
     return subject_id
 
 
-def _header(t1_path: Path) -> tuple[tuple[int, ...], tuple[float, ...]]:
+def image_header(t1_path: Path) -> tuple[tuple[int, ...], tuple[float, ...]]:
     """(shape, voxel sizes in mm) from the image header, without loading the data."""
     import nibabel as nib
     from nibabel.spatialimages import SpatialImage
@@ -102,7 +102,7 @@ def check_t1(t1_path: Path, force: bool = False) -> list[str]:
         )
 
     try:
-        shape, zooms = _header(t1_path)
+        shape, zooms = image_header(t1_path)
     except Exception as exc:
         raise ValueError(f"{t1_path.name} could not be read as an image: {exc}") from exc
 

@@ -31,6 +31,9 @@ EXPECTED: dict[str, Effect] = {
     "run_recon_all": "writes_new",
     "recon_all_status": "read_only",
     "freesurfer_stats": "writes_new",
+    "run_samseg": "writes_new",
+    "run_samseg_long": "writes_new",
+    "samseg_stats": "writes_new",
 }
 
 # effect: (readOnlyHint, destructiveHint)
