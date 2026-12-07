@@ -267,7 +267,9 @@ RUN python3.12 -m venv /opt/samseg \
     && rm -rf /opt/samseg/lib/python3.12/site-packages/tensorflow/include \
     && find /opt/samseg -name '__pycache__' -type d -prune -exec rm -rf {} + \
     && mv /opt/samseg-licenses /opt/samseg/licenses \
-    && /opt/samseg/bin/python -c "import samseg.gems, surfa, tensorflow.compat.v1, numba, sklearn"
+    # Imports, and a surfa resampling (what run_samseg_long does first): fails here,
+    # not in the middle of a run, if a dependency stops fitting.
+    && /opt/samseg/bin/python -c "import samseg.gems, tensorflow.compat.v1, numba, sklearn, numpy as np, surfa as sf; sf.Volume(np.zeros((4, 4, 4), np.float32)).transform(sf.Affine(np.eye(4)))"
 
 # What CI builds first, with its own registry cache (see .github/workflows/images.yml):
 # the FreeSurfer tree and SAMSEG, which depend only on their pinned inputs.
