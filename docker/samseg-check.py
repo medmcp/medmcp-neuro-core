@@ -10,7 +10,7 @@ import os
 
 import numpy as np
 import samseg
-import samseg.gems  # noqa: F401  (the compiled bindings)
+import samseg.gems  # the compiled bindings
 import surfa as sf
 from samseg.VAE import VAE
 
