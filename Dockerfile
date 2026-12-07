@@ -252,7 +252,7 @@ RUN git clone https://github.com/freesurfer/samseg.git samseg \
         "its source is in that repository at that commit. Build recipe: the" \
         "Dockerfile stage 'samseg' of https://github.com/medmcp/medmcp-neuro-core." \
         > /opt/samseg-licenses/SOURCE.txt
-COPY docker/samseg-requirements.txt /tmp/samseg-requirements.txt
+COPY docker/samseg-requirements.txt docker/samseg-check.py /tmp/
 RUN python3.12 -m venv /opt/samseg \
     && /opt/samseg/bin/pip install --no-cache-dir -q setuptools wheel versioneer \
     && cd samseg \
@@ -262,14 +262,14 @@ RUN python3.12 -m venv /opt/samseg \
         || { grep -B2 -A8 -E "error|Error" /src/samseg-build.log | head -80; exit 1; }) \
     && /opt/samseg/bin/pip install --no-cache-dir -q -r /tmp/samseg-requirements.txt \
     && /opt/samseg/bin/pip install --no-cache-dir -q --no-deps /tmp/wheels/samseg-*.whl \
-    && /opt/samseg/bin/pip uninstall -y -q setuptools wheel versioneer pip \
+    && /opt/samseg/bin/pip uninstall -y -q wheel versioneer pip \
     # TensorFlow's C++ headers (320 MB) and the bytecode caches are not needed to run.
     && rm -rf /opt/samseg/lib/python3.12/site-packages/tensorflow/include \
     && find /opt/samseg -name '__pycache__' -type d -prune -exec rm -rf {} + \
     && mv /opt/samseg-licenses /opt/samseg/licenses \
-    # Imports, and a surfa resampling (what run_samseg_long does first): fails here,
-    # not in the middle of a run, if a dependency stops fitting.
-    && /opt/samseg/bin/python -c "import samseg.gems, tensorflow.compat.v1, numba, sklearn, numpy as np, surfa as sf; sf.Volume(np.zeros((4, 4, 4), np.float32)).transform(sf.Affine(np.eye(4)))"
+    # A surfa resampling and one pass of the lesion model: fails here, not in the
+    # middle of a run, if a dependency stops fitting.
+    && /opt/samseg/bin/python /tmp/samseg-check.py
 
 # What CI builds first, with its own registry cache (see .github/workflows/images.yml):
 # the FreeSurfer tree and SAMSEG, which depend only on their pinned inputs.

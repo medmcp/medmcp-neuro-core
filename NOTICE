@@ -154,7 +154,7 @@ texts and the exact source are in /opt/samseg/licenses/.
     (LGPL-2.1, gems/gzstream.{h,C}; source at the samseg commit above).
 
   - Python dependencies in /opt/samseg, pinned in docker/samseg-requirements.txt:
-    TensorFlow 2.22 (CPU; Apache-2.0) for the lesion model, surfa (MIT), numpy,
+    TensorFlow 2.17 (CPU; Apache-2.0) for the lesion model, surfa (MIT), numpy,
     scipy, scikit-learn, numba, llvmlite, nibabel and their dependencies, each
     under its own licence, whose text travels with the package.
 
