@@ -1,6 +1,6 @@
 ---
 name: segmentation
-description: Workflow for whole-brain segmentation and structure volumetry (e.g. thalamic volume) using FastSurfer, and for cortical surfaces and cortical thickness with FastSurfer's surface pipeline or FreeSurfer recon-all
+description: Workflow for whole-brain segmentation and structure volumetry (e.g. thalamic or hippocampal volume) using FastSurfer, intracranial volume (sbTIV), multi-contrast and MS-lesion-aware segmentation and longitudinal brain-volume change with SAMSEG, and cortical surfaces and thickness with FastSurfer's surface pipeline or FreeSurfer recon-all
 ---
 
 # Brain segmentation & volumetry workflow
@@ -15,18 +15,28 @@ seg-only) to label cortical and subcortical structures and produce a per-structu
   hippocampus, ventricles) or a whole-brain label map.
 - The user wants subcortical/cortical morphometry on a T1w scan.
 
-## Which pipeline: segmentation, FastSurfer surfaces, or FreeSurfer recon-all?
+## Which pipeline: segmentation, SAMSEG, FastSurfer surfaces, or FreeSurfer recon-all?
 
-Decide before starting: two of the three run in the background for a while and need a licence.
+Decide before starting: all but the first run in the background, and some need a licence.
 
 | Need | Use | Time | Licence |
 |---|---|---|---|
 | Volumes of subcortical structures or DKT cortical parcels, a label map | `segment_brain(...)` (FastSurfer segmentation) | about 1 min on a GPU | none |
+| **Intracranial volume** (sbTIV) for head-size normalisation, e.g. hippocampal volume / ICV | `run_samseg([t1w], output_dir)`, then `samseg_stats` | a few minutes CPU, background | none |
+| Segmentation from **several contrasts** or a non-T1 scan (T2w, FLAIR, clinical sequences) | `run_samseg([t1w, flair, ...], output_dir)` | a few minutes, background | none |
+| **MS: lesion volume** together with brain volumes, lesion-aware (lesions not mislabelled as grey matter) | `run_samseg([t1w, flair], output_dir, lesion=True)` | 10-30 min, background | none |
+| **Brain-volume change over time** (atrophy rate, e.g. MS), lesion volume over time | `run_samseg_long([[t1w_1, flair_1], [t1w_2, flair_2]], output_dir, lesion=True)` | about 15 min per time point, background | FreeSurfer licence (its registration step) |
 | Cortical **thickness**, surface area, surfaces, eTIV, quickly | `segment_brain(..., surfaces=True)` (FastSurfer segmentation + its surface pipeline, recon-surf) | segmentation now, then about **15-30 min** CPU in the background | FreeSurfer licence |
 | The **reference FreeSurfer pipeline** (to match published FreeSurfer studies, or the user asks for FreeSurfer / recon-all) | `run_recon_all(t1_path)` | about **1 h** per scan (8 threads), background | FreeSurfer licence |
 
-- Default to the plain segmentation for volumes. Offer the surface options only when
-  the user needs thickness, area, surfaces or eTIV, or asks for FreeSurfer.
+- Default to the plain segmentation for volumes. Offer SAMSEG when the user needs
+  intracranial volume, works with MS lesions or several contrasts, or follows a patient
+  over time; offer the surface options only when the user needs thickness, area or
+  surfaces, or asks for FreeSurfer.
+- **Do not mix pipelines within one comparison.** SAMSEG, FastSurfer and recon-all
+  label the same structures with different methods; their volumes are comparable,
+  not identical. Within one study, take every volume (and the ICV it is normalised
+  by) from one pipeline.
 - FastSurfer surfaces and recon-all give comparable, not identical, thickness: do not
   mix the two pipelines, or either with the plain segmentation's volumes, within one
   comparison.
@@ -47,7 +57,7 @@ Decide before starting: two of the three run in the background for a while and n
   elsewhere to retry with, and never ask the user to paste it into the chat. Only a
   `licence_required` / `licence_invalid` status means a licence problem; anything
   else is not.
-- **Background jobs**: both surface runs return at once with a `job_id` and keep
+- **Background jobs**: the surface runs and SAMSEG return at once with a `job_id` and keep
   running when the chat is idle or closed. Tell the user so; they can ask for progress
   at any time, also from a new chat: `recon_all_status(job_id)` (or the subject
   folder, or no argument to list every run). Do not poll in a loop. When it is
@@ -71,12 +81,60 @@ Decide before starting: two of the three run in the background for a while and n
   tell the user a background job is running, offer `recon_all_status`, and make the
   same call again once it is done. Do not touch the licence, do not change other
   arguments, do not retry in a loop.
+- When a SAMSEG run is `done`, `samseg_stats(subject_dir)` reads SAMSEG's own
+  volumes: sbTIV and lesion volume per time point, every structure's volume, and two
+  CSVs (`samseg_volumes.csv`: timepoint, structure, volume_mm3;
+  `samseg_summary.csv`: timepoint, sbtiv_mm3, lesion_volume_mm3).
 - recon-all runs FreeSurfer's classic stream (`recon-all -all -no-v8`); FreeSurfer 8's
   Synth* stream is not in the image. A subject folder is never overwritten: a second
   run needs a new `subject_id` / `output_dir`, and an interrupted run is started again,
   not resumed.
 - Results are research use only (FreeSurfer is not approved for clinical use). Report
   FreeSurfer's numbers as given; normalising by eTIV is the user's call.
+
+## SAMSEG: intracranial volume, lesions, longitudinal change
+
+- **Inputs.** One session's images, the reference first (usually the T1w):
+  `run_samseg([t1w, flair], output_dir)`. SAMSEG co-registers the others to the first
+  itself. It accepts any contrast and resolution and needs no skull stripping (give it
+  the full head: sbTIV needs the skull and CSF). Contrast names come from the file
+  names (t1w, t2w, flair, pd) or `contrasts=['t1w', 'flair']`; check them in the result.
+- **Lesions (MS).** `lesion=True` with a T1w and a FLAIR of the same session. The
+  lesion mask pattern defaults to 1 for FLAIR/T2w (lesions brighter than cortex) and 0
+  for the others, i.e. `[0, 1]` for T1w + FLAIR; change it only if the user asks.
+  T1w alone works but is much less reliable (the result warns). The lesion volume is
+  `lesion_volume_mm3` in samseg_stats, the label `Lesions` in the segmentation.
+- **Longitudinal.** `run_samseg_long(timepoints, output_dir)` with one list per
+  session, in time order, each with the same contrasts in the same order. It
+  registers the sessions to an unbiased base and segments them jointly, which makes
+  volume change more consistent than separate runs: prefer it to repeated
+  `run_samseg` calls for atrophy. It needs the user's FreeSurfer licence (handled as
+  for recon-all: `licence_required` / `licence_invalid` mean nothing started).
+- **Status and results** as for the other background runs: `recon_all_status(job_id)`,
+  then `samseg_stats(subject_dir)`.
+
+## Head-size normalisation (ICV)
+
+- Raw volumes scale with head size. For comparisons across people (e.g. hippocampal
+  atrophy), normalise by intracranial volume: report `volume / ICV`, or use ICV as a
+  covariate in the statistical model (the stats tools; do not compute statistics by
+  hand).
+- **Which ICV.** Prefer SAMSEG's **sbTIV** (`run_samseg` + `samseg_stats`): it needs no
+  licence and no Talairach registration, works on any T1w (also clinical), and adults
+  typically lie between about 1.2 and 1.8 litres. recon-all's and FastSurfer-surfaces'
+  **eTIV** (`freesurfer_stats`) is the classic FreeSurfer estimate (licence, background
+  run). FastSurfer's plain segmentation has **no ICV**: its `BrainSegVol` is brain
+  volume, which shrinks with atrophy, so normalising an atrophy measure by it hides
+  part of the atrophy. Use `BrainSegVol` only when the user accepts that.
+- Normalise by an ICV from the same pipeline as the volumes where possible, and say
+  which ICV was used. sbTIV and eTIV differ by a few percent for the same head; never
+  mix them within one comparison.
+- **Normalised brain volume (MS).** SAMSEG's samseg.stats lists every structure's
+  volume and the lesions. A brain parenchymal volume is a sum of tissue structures
+  divided by sbTIV; which structures count is a definition the user should choose
+  (state it). For change over time use run_samseg_long and report each time point's
+  values; percent change between time points is then simple arithmetic on those
+  values.
 
 ## Steps (segmentation)
 
@@ -114,12 +172,10 @@ lowercased/spaced guess like `left thalamus` will not be found. Call
 ## Gotchas
 
 - **Comparing volumes across subjects** — raw mm³ volumes scale with head size, so
-  for cross-subject or cohort comparisons normalise by head size. The CSV's final
-  `BrainSegVol` row (total brain-segmentation volume, mm³) is the normaliser to use:
-  report each structure as a fraction of `BrainSegVol`. Note this is brain-segmentation
-  volume, **not** eTIV/ICV — true eTIV needs a Talairach registration that requires a
-  FreeSurfer license, which this license-free seg-only pipeline deliberately avoids;
-  `BrainSegVol` is the license-free equivalent for head-size normalisation.
+  for cross-subject or cohort comparisons normalise by head size (see Head-size
+  normalisation above). The CSV's final `BrainSegVol` row (total brain-segmentation
+  volume, mm³) is brain volume, **not** ICV; for an intracranial volume without a
+  licence run `run_samseg` and use its sbTIV.
 - **Output is a FreeSurfer `.mgz` label map** (`<stem>_desc-fastsurfer_dseg.mgz`)
   beside the input, with `<stem>_desc-fastsurfer_dseg.tsv` (`index`, `name`) and a
   `.json` sidecar beside it — the workspace viewer renders MGZ natively, names the

@@ -496,10 +496,17 @@ def run_recon_all(
 
 def _summary(state: JsonDict | None, subject_dir: Path, job_id: str | None) -> JsonDict:
     """One run's status, combining the job record with FreeSurfer's own files."""
+    from medmcp_neuro_core.tools.freesurfer import samseg
     from medmcp_neuro_core.tools.freesurfer.surfaces import KIND, surf_errors, surf_progress
 
     surfaces = bool(state and state.get("kind") == KIND)
-    fs = surf_progress(subject_dir) if surfaces else _jobs.fs_progress(subject_dir)
+    is_samseg = bool(state and state.get("kind") in samseg.KINDS)
+    if is_samseg:
+        fs = samseg.progress(state, subject_dir)
+    elif surfaces:
+        fs = surf_progress(subject_dir)
+    else:
+        fs = _jobs.fs_progress(subject_dir)
     if surfaces and fs["fs_status"] != "done" and _jobs.effective_status(state) == "failed":
         fs["error_lines"] = surf_errors(subject_dir)
     job_status = _jobs.effective_status(state)
@@ -507,6 +514,9 @@ def _summary(state: JsonDict | None, subject_dir: Path, job_id: str | None) -> J
         status = "done"
     elif fs["fs_status"] == "error":
         status = "failed"
+    elif is_samseg and job_status == "done":
+        # The job ended "done" only after the stats were there; they are gone now.
+        status = "unknown"
     elif job_status in _jobs.ACTIVE or job_status in {"failed", "stopped", "interrupted"}:
         status = job_status
     elif state is None and fs["fs_status"] == "not started":
@@ -533,9 +543,10 @@ def _summary(state: JsonDict | None, subject_dir: Path, job_id: str | None) -> J
     if status == "failed" and not error and fs["error_lines"]:
         error = " | ".join(fs["error_lines"])
     beat = state.get("heartbeat_at") if state else None
+    log_name = "recon-surf.log" if surfaces else "recon-all.log"
     return {
         "job_id": job_id,
-        "pipeline": "FastSurfer surfaces (recon-surf)" if surfaces else "FreeSurfer recon-all",
+        "pipeline": _jobs.pipeline_name(state),
         "subject_id": subject_dir.name,
         "subject_dir": str(subject_dir),
         "status": status,
@@ -552,9 +563,8 @@ def _summary(state: JsonDict | None, subject_dir: Path, job_id: str | None) -> J
         ),
         "heartbeat_age_sec": round(now - float(beat)) if isinstance(beat, (int, float)) else None,
         "error": error,
-        "recon_all_log": str(
-            subject_dir / "scripts" / ("recon-surf.log" if surfaces else "recon-all.log")
-        ),
+        # SAMSEG writes no log of its own: its output is in the job log.
+        "recon_all_log": None if is_samseg else str(subject_dir / "scripts" / log_name),
         "job_log": str(Path(str(state["job_dir"])) / _jobs.LOG_FILE)
         if state and state.get("job_dir")
         else None,
@@ -567,30 +577,34 @@ _STATUS_RENDER = (
     "present) estimated_remaining, as a compact key-value list. percent_done and "
     "estimated_remaining are rough (based on a typical run); say 'about'. A FastSurfer "
     "surface run has no percent_done; give current_step and elapsed (about an hour in "
-    "total).\n"
-    "If status is failed, show error and the recon_all_log path; the pipeline's own "
-    "messages are in that log.\n"
+    "total). A SAMSEG run has no percent_done either; give current_step and elapsed "
+    "(10 to 20 minutes per scan or time point).\n"
+    "If status is failed, show error and the recon_all_log path (for SAMSEG, job_log); "
+    "the pipeline's own messages are in that log.\n"
     "If status is interrupted, say the run stopped before finishing (its container "
-    "ended) and must be started again with run_recon_all under a new subject_id. If "
-    "status is stopped, say it was stopped before finishing (same remedy).\n"
+    "ended) and must be started again (run_recon_all, segment_brain, run_samseg or "
+    "run_samseg_long) under a new subject_id or output_dir. If status is stopped, say it "
+    "was stopped before finishing (same remedy).\n"
     "NEXT ACTION: If status is done, offer freesurfer_stats(subject_dir) for volumes and "
-    "cortical thickness. If running, tell the user they can ask again later; do not "
-    "poll in a loop unless asked."
+    "cortical thickness, or for a SAMSEG run samseg_stats(subject_dir) for volumes and "
+    "sbTIV. If running, tell the user they can ask again later; do not poll in a loop "
+    "unless asked."
 )
 
 
 def recon_all_status(job_or_subject: str | None = None) -> JsonDict:
-    """Report on recon-all and FastSurfer-surface runs: one run's progress, or all runs.
+    """Report on background runs (recon-all, FastSurfer surfaces, SAMSEG): one run, or all.
 
-    Covers FreeSurfer recon-all (run_recon_all) and FastSurfer's surface pipeline
-    (segment_brain with surfaces=True). Reads only files in the workspace (the job
-    record and FreeSurfer's own logs in the subject folder), so it works from any
-    chat, also after the chat that started the run is closed.
+    Covers FreeSurfer recon-all (run_recon_all), FastSurfer's surface pipeline
+    (segment_brain with surfaces=True) and SAMSEG (run_samseg, run_samseg_long).
+    Reads only files in the workspace (the job record and the pipeline's own files),
+    so it works from any chat, also after the chat that started the run is closed.
 
     Args:
-        job_or_subject: A ``job_id`` from run_recon_all or segment_brain, a subject
-            folder (absolute path, ``<output_dir>/<subject_id>``) or a subject_id.
-            Omit to list every run recorded in this workspace.
+        job_or_subject: A ``job_id`` from run_recon_all, segment_brain, run_samseg or
+            run_samseg_long, a subject folder (absolute path,
+            ``<output_dir>/<subject_id>``) or a subject_id. Omit to list every run
+            recorded in this workspace.
 
     Returns:
         For one run: ``status`` (running / done / failed / interrupted /
@@ -618,10 +632,11 @@ def recon_all_status(job_or_subject: str | None = None) -> JsonDict:
             "runs": runs,
             "registry": str(reg),
             "_render": (
-                "DISPLAY RULES:\nList each run as one line: subject_id, status, "
-                "percent_done (about), elapsed. If there are none, say no recon-all run "
-                "is recorded in this workspace.\nNEXT ACTION: Offer details for one run "
-                "(recon_all_status with its job_id), or freesurfer_stats for a done one."
+                "DISPLAY RULES:\nList each run as one line: pipeline, subject_id, status, "
+                "percent_done (about, when present), elapsed. If there are none, say no "
+                "background run is recorded in this workspace.\nNEXT ACTION: Offer details "
+                "for one run (recon_all_status with its job_id), or for a done one "
+                "freesurfer_stats (recon-all, FastSurfer) or samseg_stats (SAMSEG)."
             ),
         }
 

@@ -106,8 +106,8 @@ jobs:
           echo "releasing $tag (prerelease=$prerelease)"
 
   # ── FreeSurfer ────────────────────────────────────────────────────────────────
-  # The Dockerfile's FreeSurfer stages (target `freesurfer`) depend only on their own
-  # inputs: the pinned versions and checksums in the Dockerfile and docker/. They are
+  # The Dockerfile's FreeSurfer and SAMSEG stages (target `prebuilt`) depend only on
+  # their own inputs: the pinned versions and checksums in the Dockerfile and docker/. They are
   # built here first, into a registry cache of their own with mode=max, so the arm64
   # compile (ITK + FreeSurfer: about 30 min to an hour on 20 cores, far longer on a
   # 4-core hosted runner) and the amd64 8.9 GB package download happen only when
@@ -164,7 +164,7 @@ jobs:
           BUILDKIT_PROGRESS: plain
         with:
           context: .
-          target: freesurfer
+          target: prebuilt
           # Nothing to push: the result is the cache.
           outputs: type=cacheonly
           cache-from: type=registry,ref=ghcr.io/medmcp/neuro-core:buildcache-freesurfer-${{ matrix.arch }}
