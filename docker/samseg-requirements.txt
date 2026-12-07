@@ -1,8 +1,9 @@
 # SAMSEG's runtime dependencies, pinned (installed into /opt/samseg, see the Dockerfile).
-# surfa at the commit samseg's setup.cfg names; it needs NumPy 1.x (it calls
-# ndarray.newbyteorder, gone in NumPy 2), as FreeSurfer 8.2.0's own environment has
-# (numpy 1.24). TensorFlow for the lesion model
-# (CPU only: tensorflow-cpu on x86-64, tensorflow -- CPU-only there -- on aarch64).
+# surfa at the commit samseg's setup.cfg names needs NumPy 1.x (it calls
+# ndarray.newbyteorder, gone in NumPy 2), as FreeSurfer 8.2.0's own environment has.
+# TensorFlow for the lesion model: 2.17 is the last release built against NumPy 1.x
+# (2.18+ crash in the lesion model under NumPy 1.x). CPU only: tensorflow-cpu on
+# x86-64, tensorflow (CPU-only there) on aarch64. docker/samseg-check.py tests both.
 surfa @ git+https://github.com/freesurfer/surfa.git@c6cddec65f3f3455c60e7954e630ef94368611ec
 numpy==1.26.4
 scipy==1.17.1
@@ -14,9 +15,11 @@ pillow==13.0.0
 xxhash==4.1.0
 joblib==1.6.0
 threadpoolctl==3.8.0
-tensorflow==2.22.0 ; platform_machine == "aarch64"
-tensorflow-cpu==2.22.0 ; platform_machine == "x86_64"
+tensorflow==2.17.1 ; platform_machine == "aarch64"
+tensorflow-cpu==2.17.1 ; platform_machine == "x86_64"
 keras==3.16.0
-h5py==3.14.0
-ml_dtypes==0.5.4
-protobuf==7.36.2
+h5py==3.16.0
+ml_dtypes==0.4.1
+protobuf==4.25.9
+# TensorFlow 2.17 imports distutils, which Python 3.12 provides only through setuptools.
+setuptools==84.2.1
