@@ -181,6 +181,11 @@ lowercased/spaced guess like `left thalamus` will not be found. Call
 
 ## Gotchas
 
+- **White-matter lesions and tumours bias tissue volumes.** FastSurfer, recon-all and
+  SAMSEG without lesion mode can label MS lesions or a tumour as grey matter, ventricle
+  or other tissue; when the scan is from such a patient, say so with the volumes.
+  For MS use `run_samseg(..., lesion=True)` (or a lesion-filled T1w); a tumour has no
+  such mode here, so name the bias.
 - **Comparing volumes across subjects** — raw mm³ volumes scale with head size, so
   for cross-subject or cohort comparisons normalise by head size (see Head-size
   normalisation above). The CSV's final `BrainSegVol` row (total brain-segmentation
