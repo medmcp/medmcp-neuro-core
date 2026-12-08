@@ -139,15 +139,63 @@ def read_case(case_dir: Path) -> JsonDict | None:
     return cast("JsonDict", data) if isinstance(data, dict) else None
 
 
-def case_done(case_dir: Path, settings: JsonDict, case: JsonDict | None = None) -> bool:
-    """Whether the case finished with these settings (and these scans) and its label maps exist."""
+def fingerprint(path: str) -> JsonDict:
+    """What identifies an input file: resolved path, size, mtime_ns and sha256.
+
+    Hashing a T1w (5-25 MB compressed) takes milliseconds, so every input is hashed.
+    """
+    p = Path(path).resolve()
+    st = p.stat()
+    digest = hashlib.sha256()
+    with p.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return {
+        "path": str(p),
+        "size": st.st_size,
+        "mtime_ns": st.st_mtime_ns,
+        "sha256": digest.hexdigest(),
+    }
+
+
+def _same_input(old: JsonDict, path: str) -> bool:
+    """Whether *path* is still the input recorded as *old* (path, size, then content)."""
+    try:
+        p = Path(path).resolve()
+        st = p.stat()
+    except OSError:
+        return False
+    if str(p) != old.get("path") or st.st_size != old.get("size"):
+        return False
+    if st.st_mtime_ns == old.get("mtime_ns"):
+        return True
+    # Rewritten or touched: the same content still counts as unchanged.
+    return fingerprint(path)["sha256"] == old.get("sha256")
+
+
+def inputs_changed(rec: JsonDict, case: JsonDict) -> bool:
+    """Whether the case's input images differ from those its record was made from."""
+    old: list[JsonDict] = list(rec.get("inputs") or [])
+    images = _scan_images(case)
+    if len(old) != len(images):
+        return True
+    return not all(_same_input(o, i) for o, i in zip(old, images, strict=True))
+
+
+def case_state(case_dir: Path, settings: JsonDict, case: JsonDict) -> str:
+    """``done`` (reuse it), ``inputs_changed`` (done from other inputs: run again) or ``to_run``."""
     rec = read_case(case_dir)
     if not rec or rec.get("status") != "done" or rec.get("settings") != settings:
-        return False
-    if case is not None and _scan_images(rec) != _scan_images(case):
-        return False
+        return "to_run"
     rows: list[JsonDict] = list(rec.get("rows") or [])
-    return bool(rows) and all(r.get("seg") and Path(str(r["seg"])).is_file() for r in rows)
+    if not rows or not all(r.get("seg") and Path(str(r["seg"])).is_file() for r in rows):
+        return "to_run"
+    return "inputs_changed" if inputs_changed(rec, case) else "done"
+
+
+def case_done(case_dir: Path, settings: JsonDict, case: JsonDict) -> bool:
+    """Whether the case finished with these settings from these unchanged inputs."""
+    return case_state(case_dir, settings, case) == "done"
 
 
 def _scan_images(case: JsonDict) -> list[str]:
@@ -262,7 +310,9 @@ def prepare_brain_batch(
             f"{other[0]}); choose another output_dir so the batch is one method"
         )
     licence = str(find_license(license_path)) if method == "samseg_long" else None
-    done = [str(c["case_id"]) for c in runnable if case_done(out / str(c["case_id"]), settings, c)]
+    states = {str(c["case_id"]): case_state(out / str(c["case_id"]), settings, c) for c in runnable}
+    done = [k for k, v in states.items() if v == "done"]
+    changed = [k for k, v in states.items() if v == "inputs_changed"]
     return {
         "kind": _jobs.BATCH_KIND,
         "output_dir": str(out),
@@ -276,6 +326,7 @@ def prepare_brain_batch(
         "cases": runnable,
         "problems": problems,
         "already_done": done,
+        "inputs_changed": changed,
         "job_id": job_id_for(out),
         "registry": str(_jobs.registry(out)),
     }
@@ -453,6 +504,8 @@ def run_case(request: JsonDict, case: JsonDict) -> JsonDict:
         for image in _scan_images(case):
             if why := _image_problem(image, ws):
                 raise FileNotFoundError(why)
+        # Before the run: a file changed while it runs then counts as changed next time.
+        record["inputs"] = [fingerprint(image) for image in _scan_images(case)]
         runner = _run_fastsurfer if request["method"] == "fastsurfer" else _run_samseg
         rows, extra = runner(request, case, case_dir)
         record.update({"status": "done", "rows": rows, **extra})
@@ -470,9 +523,7 @@ def run_case(request: JsonDict, case: JsonDict) -> JsonDict:
 def _scan_rows(request: JsonDict, case: JsonDict) -> list[JsonDict]:
     """One row per scan of a case (pending until its record says otherwise)."""
     rec = read_case(Path(str(request["output_dir"])) / str(case["case_id"])) or {}
-    if rec and (
-        rec.get("settings") != request["settings"] or _scan_images(rec) != _scan_images(case)
-    ):
+    if rec and (rec.get("settings") != request["settings"] or inputs_changed(rec, case)):
         rec = {}
     sessions: list[JsonDict] = list(case.get("sessions") or [case])
     rec_rows: list[JsonDict] = list(rec.get("rows") or [])
@@ -606,7 +657,9 @@ def segment_brain_batch(
     lies on (``qc_image``) for NIfTI QC tools, and the error of a failed case. It is
     rewritten as cases finish. A failing case is recorded and the batch goes on. Calling
     again with the same arguments continues: finished cases are skipped, failed ones
-    retried.
+    retried, and a finished case whose input files changed since (path, size, content:
+    each case.json records path, size, mtime_ns and sha256 per input) runs again;
+    ``n_rerun_inputs_changed`` counts those.
 
     Args:
         output_dir: Folder for the results, in the workspace (absolute path).
@@ -692,6 +745,8 @@ def segment_brain_batch(
         "method": method,
         "n_cases": n_cases,
         "n_already_done": n_done,
+        "n_rerun_inputs_changed": len(request["inputs_changed"]),
+        "rerun_inputs_changed": list(request["inputs_changed"])[:20],
         "n_to_run": n_run,
         "n_problems": len(problems),
         "problems": problems[:20],
@@ -702,7 +757,9 @@ def segment_brain_batch(
         "log": str(jdir / _jobs.LOG_FILE),
     }
     report = (
-        "method, n_cases (scans; subjects for samseg_long), n_already_done, n_to_run, "
+        "method, n_cases (scans; subjects for samseg_long), n_already_done, n_to_run "
+        "(of which n_rerun_inputs_changed were done before from input files that have "
+        "changed since, so they run again), "
         "estimated_time and output_dir; then every entry of problems (case_id and reason) as "
         "cases that will NOT run"
     )
@@ -799,6 +856,7 @@ def _summary(state: JsonDict, *, detailed: bool) -> JsonDict:
         "finished": finished,
         "done": int(progress.get("done") or 0),
         "skipped_already_done": int(progress.get("skipped") or 0),
+        "rerun_inputs_changed": int(progress.get("rerun_inputs_changed") or 0),
         "failed": int(progress.get("failed") or 0),
         "input_problems": len(request.get("problems") or []),
         "current_case": progress.get("current") if status in _jobs.ACTIVE else None,
@@ -870,7 +928,9 @@ def brain_batch_status(job_id: str | None = None) -> dict[str, Any]:
     summary = _summary(state, detailed=True)
     summary["_render"] = (
         "DISPLAY RULES:\nReport status, method, finished/cases, done, failed, "
-        "skipped_already_done, current_case, elapsed and (about) estimated_remaining; omit "
+        "skipped_already_done, rerun_inputs_changed (done before from input files that "
+        "changed since, so run again), current_case, elapsed and (about) "
+        "estimated_remaining; omit "
         "null fields. List every failed case with its error, and every input problem with "
         "its reason.\nIf failed: show error and the relevant part of log_tail. If "
         "interrupted or stopped: calling segment_brain_batch again with the same arguments "

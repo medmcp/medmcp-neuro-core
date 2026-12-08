@@ -12,7 +12,7 @@ Notable, user-visible changes to medmcp-neuro-core. Format follows
 - SAMSEG: `run_samseg` segments one session (any contrasts, e.g. T1w + FLAIR) and estimates intracranial volume (sbTIV) as a background job, without a FreeSurfer licence; `lesion=True` also segments MS lesions. Before, intracranial volume needed recon-all or FastSurfer surfaces and the licence.
 - SAMSEG: `run_samseg_long` segments two or more sessions jointly for brain-volume and lesion change over time; needs the FreeSurfer licence for its registration step.
 - SAMSEG: `samseg_stats` writes SAMSEG's volumes, sbTIV and lesion volume per time point to CSV.
-- `segment_brain_batch` segments many scans (FastSurfer, SAMSEG, or longitudinal SAMSEG per subject) from a confirmed selection as one background job with one volumes CSV; `brain_batch_status` and `stop_brain_batch` follow and stop it. Before, every scan was its own tool call and job.
+- `segment_brain_batch` segments many scans (FastSurfer, SAMSEG, or longitudinal SAMSEG per subject) from a confirmed selection as one background job with one volumes CSV; `brain_batch_status` and `stop_brain_batch` follow and stop it; a re-run reuses a finished case only if its input files (path, size, content) are unchanged. Before, every scan was its own tool call and job.
 - `licence_status` says whether the FreeSurfer licence file is found, missing or invalid, without starting anything or showing its content. Before, the licence was only checked when a run started.
 
 ### Changed

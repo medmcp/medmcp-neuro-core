@@ -406,7 +406,14 @@ def run_batch(request: JsonDict) -> int:
         "subject_id": f"{len(cases)} cases ({request['method']})",
         "job_dir": str(jdir),
         "core_job_id": os.environ.get(JOB_ID_ENV) or None,
-        "progress": {"total": len(cases), "finished": 0, "done": 0, "failed": 0, "skipped": 0},
+        "progress": {
+            "total": len(cases),
+            "finished": 0,
+            "done": 0,
+            "failed": 0,
+            "skipped": 0,
+            "rerun_inputs_changed": 0,
+        },
         # Paths and settings only; nothing of the licence file's content.
         "request": {k: v for k, v in request.items() if k != "registry"},
     }
@@ -432,11 +439,15 @@ def run_batch(request: JsonDict) -> int:
         if _jobs.stop_requested(jdir):
             job.stop()
         case_id = str(case["case_id"])
-        if bb.case_done(outdir / case_id, settings, case):
+        before = bb.case_state(outdir / case_id, settings, case)
+        if before == "done":
             progress["skipped"] += 1
             progress["finished"] += 1
             job.update({"progress": dict(progress)})
             continue
+        if before == "inputs_changed":
+            progress["rerun_inputs_changed"] += 1
+            print(f"{LOG_PREFIX} case {case_id}: input files changed since it was done; again")
         progress["current"] = case_id
         job.update({"progress": dict(progress)})
         _write_core_progress(job.state)
