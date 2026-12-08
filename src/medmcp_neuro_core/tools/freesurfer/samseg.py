@@ -837,7 +837,8 @@ def run_samseg(
     segments white-matter lesions (MS); use a T1w and a FLAIR of the same session.
     Takes a few minutes (15 to 50 with lesions); returns at once with a ``job_id``
     for recon_all_status. Read the results with samseg_stats when it is done. Needs
-    no FreeSurfer licence.
+    no FreeSurfer licence. For many scans use segment_brain_batch(method="samseg"):
+    one job for all of them, one volumes table.
 
     Args:
         input_paths: The images of one session (absolute paths, NIfTI or MGZ), the
@@ -888,10 +889,12 @@ def run_samseg_long(
     for recon_all_status. Read the results with samseg_stats when it is done.
 
     Needs the user's FreeSurfer licence file (the registration runs FreeSurfer's
-    programs), by default at ``<workspace>/.medmcp/licenses/freesurfer.txt``. When
-    it cannot be used nothing is started and ``status`` is ``licence_required`` or
-    ``licence_invalid``. Pass the licence path as it is: never copy, move, chmod,
-    open or print the file.
+    programs), by default at ``<workspace>/.medmcp/licenses/freesurfer.txt``
+    (licence_status checks it without starting anything: check, do not assume it is
+    missing). When it cannot be used nothing is started and ``status`` is
+    ``licence_required`` or ``licence_invalid``. Pass the licence path as it is: never
+    copy, move, chmod, open or print the file. For many subjects use
+    segment_brain_batch(method="samseg_long"): one job, one run per subject.
 
     Args:
         timepoints: One list of images per session, in time order, each with the

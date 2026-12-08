@@ -6,7 +6,11 @@ These tool calls run here, never in the MCP server:
 - ``segment_brain`` with ``surfaces=True``: FastSurfer's surface pipeline
   (recon-surf), after its segmentation if that is not there yet;
 - ``run_samseg`` / ``run_samseg_long``: SAMSEG, cross-sectional or longitudinal
-  (after registering the time points).
+  (after registering the time points);
+- ``segment_brain_batch``: FastSurfer or SAMSEG over many scans, one case after the
+  other, each case in a child process of its own (``medmcp-neuro-core-job case
+  <job_dir> <case_id>``, own process group), so a stop ends the running program with
+  it and a crash in one case does not end the batch.
 
 The job needs nothing from the server: it takes the tool call's arguments,
 validates them exactly as the tool does, runs the programs and records its state
@@ -26,8 +30,10 @@ Usage::
     medmcp-neuro-core-job call segment_brain '<JSON arguments with "surfaces": true>'
     medmcp-neuro-core-job call run_samseg '<JSON arguments>'
     medmcp-neuro-core-job call run_samseg_long '<JSON arguments>'
+    medmcp-neuro-core-job call segment_brain_batch '<JSON arguments>'
 
-Exit code 0 = done, 1 = failed or refused, 2 = bad arguments or already running,
+Exit code 0 = done (for a batch: it went through; failed cases are recorded, not
+fatal), 1 = failed or refused, 2 = bad arguments or already running,
 143 = stopped.
 """
 
@@ -51,7 +57,9 @@ JsonDict = dict[str, Any]
 
 EXIT_STOPPED = 143
 # The tools whose calls a core may run as a job (as the image label declares).
-JOB_TOOLS = frozenset({"run_recon_all", "segment_brain", "run_samseg", "run_samseg_long"})
+JOB_TOOLS = frozenset(
+    {"run_recon_all", "segment_brain", "run_samseg", "run_samseg_long", "segment_brain_batch"}
+)
 LOG_PREFIX = "[medmcp-neuro-core]"
 # Set by a MedMCP core that runs stack jobs: a JSON file it shows in its jobs list,
 # {"fraction": 0..1, "text": "..."}.
@@ -63,6 +71,8 @@ def core_progress(state: JsonDict) -> JsonDict | None:
     from medmcp_neuro_core.tools.freesurfer import samseg
     from medmcp_neuro_core.tools.freesurfer.surfaces import KIND, surf_progress
 
+    if state.get("kind") == _jobs.BATCH_KIND:
+        return _batch_progress(state)
     subject_dir = state.get("request", {}).get("subject_dir")
     if not subject_dir:
         return None
@@ -88,6 +98,22 @@ def core_progress(state: JsonDict) -> JsonDict | None:
     return {"fraction": round(fraction, 4), "text": " · ".join(parts)}
 
 
+def _batch_progress(state: JsonDict) -> JsonDict:
+    """Cases finished, the current case and time left, for a segmentation batch."""
+    p: JsonDict = dict(state.get("progress") or {})
+    total = max(1, int(p.get("total") or 1))
+    finished = int(p.get("finished") or 0)
+    parts = [f"{finished}/{total} cases"]
+    if p.get("failed"):
+        parts.append(f"{p['failed']} failed")
+    if p.get("current"):
+        parts.append(str(p["current"]))
+    mean = p.get("case_sec_mean")
+    if isinstance(mean, (int, float)) and finished < total:
+        parts.append(f"~{_jobs.fmt_minutes((total - finished) * float(mean))} left")
+    return {"fraction": round(finished / total, 4), "text": " · ".join(parts)[:120]}
+
+
 def _write_core_progress(state: JsonDict) -> None:
     """Best effort: a job without a core, or an unwritable progress file, still runs."""
     target = os.environ.get(CORE_PROGRESS_ENV, "").strip()
@@ -111,6 +137,9 @@ class _Job:
         self.lock = threading.Lock()
         self.finished = threading.Event()
         self.proc: subprocess.Popen[bytes] | None = None
+        # A batch also stops when stop_brain_batch leaves its stop file.
+        self.watch_stop = False
+        self.stop_text = "stopped before the run finished"
 
     def update(self, changes: JsonDict) -> None:
         with self.lock:
@@ -127,12 +156,14 @@ class _Job:
             with contextlib.suppress(OSError):
                 self.update({})
             _write_core_progress(self.state)
+            if self.watch_stop and _jobs.stop_requested(self.jdir):
+                self.stop()
 
     def stop(self) -> None:
         """Record 'stopped' and end the running program (its process group) and this process."""
         if not self.finished.is_set():
             with contextlib.suppress(OSError):
-                self.finish("stopped", EXIT_STOPPED, error="stopped before the run finished")
+                self.finish("stopped", EXIT_STOPPED, error=self.stop_text)
         if self.proc is not None:
             with contextlib.suppress(OSError):
                 os.killpg(self.proc.pid, signal.SIGTERM)
@@ -339,6 +370,133 @@ def run(request: JsonDict) -> int:
     return 1
 
 
+def run_batch(request: JsonDict) -> int:
+    """Run a segmentation batch for a validated request. Returns the process exit code."""
+    from medmcp_neuro_core.tools import brain_batch as bb
+    from medmcp_neuro_core.tools.freesurfer.recon import JOB_ID_ENV
+
+    reg = Path(str(request["registry"]))
+    job_id = str(request["job_id"])
+    jdir = _jobs.job_dir(reg, job_id)
+    previous = _jobs.read_state(jdir)
+    if (
+        previous is not None
+        and previous.get("pid") != os.getpid()
+        and _jobs.effective_status(previous) in _jobs.ACTIVE
+    ):
+        print(f"job {job_id} is already running (pid {previous.get('pid')})", file=sys.stderr)
+        return 2
+    log_path = jdir / _jobs.LOG_FILE
+    print(f"{LOG_PREFIX} job {job_id}: logging to {log_path}", flush=True)
+    _redirect_output(log_path)
+    _jobs.write_json(jdir / bb.REQUEST_FILE, request)
+
+    cases: list[JsonDict] = list(request["cases"])
+    state: JsonDict = {
+        "job_id": job_id,
+        "kind": _jobs.BATCH_KIND,
+        "status": "starting",
+        "pid": os.getpid(),
+        "hostname": socket.gethostname(),
+        "started_at": time.time(),
+        "finished_at": None,
+        "exit_code": None,
+        "error": None,
+        # What describe_job shows when this batch holds MedMCP's job slot.
+        "subject_id": f"{len(cases)} cases ({request['method']})",
+        "job_dir": str(jdir),
+        "core_job_id": os.environ.get(JOB_ID_ENV) or None,
+        "progress": {"total": len(cases), "finished": 0, "done": 0, "failed": 0, "skipped": 0},
+        # Paths and settings only; nothing of the licence file's content.
+        "request": {k: v for k, v in request.items() if k != "registry"},
+    }
+    job = _Job(jdir, state)
+    job.watch_stop = True
+    job.stop_text = "stopped before every case was done"
+    job.update({})
+
+    def _on_sigterm(signum: int, frame: object) -> None:
+        job.stop()
+
+    signal.signal(signal.SIGTERM, _on_sigterm)
+    signal.signal(signal.SIGINT, _on_sigterm)
+    threading.Thread(target=job.heartbeat_loop, name="heartbeat", daemon=True).start()
+
+    outdir = Path(str(request["output_dir"]))
+    settings: JsonDict = request["settings"]
+    progress: JsonDict = dict(state["progress"])
+    times: list[float] = []
+    job.update({"status": "running"})
+    bb.write_summary(request)
+    for case in cases:
+        if _jobs.stop_requested(jdir):
+            job.stop()
+        case_id = str(case["case_id"])
+        if bb.case_done(outdir / case_id, settings, case):
+            progress["skipped"] += 1
+            progress["finished"] += 1
+            job.update({"progress": dict(progress)})
+            continue
+        progress["current"] = case_id
+        job.update({"progress": dict(progress)})
+        _write_core_progress(job.state)
+        print(
+            f"{LOG_PREFIX} {time.strftime('%Y-%m-%d %H:%M:%S')} case {case_id} "
+            f"({progress['finished'] + 1}/{len(cases)})",
+            flush=True,
+        )
+        t0 = time.monotonic()
+        t_wall = time.time()
+        cmd = [sys.executable, "-m", "medmcp_neuro_core.job", "case", str(jdir), case_id]
+        try:
+            job.proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=sys.stdout,
+                stderr=sys.stderr,
+                start_new_session=True,  # own process group, so a stop takes its programs too
+            )
+            code = job.proc.wait()
+        except OSError as exc:
+            code = -1
+            print(f"{LOG_PREFIX} case {case_id} could not start: {exc}", flush=True)
+        job.proc = None
+        rec = bb.read_case(outdir / case_id)
+        if rec is None or float(rec.get("started_at") or 0) < t_wall - 5:
+            # The child died before writing its record (killed, out of memory).
+            rec = {
+                **case,
+                "status": "failed",
+                "settings": settings,
+                "rows": list[JsonDict](),
+                "error": f"the case process ended with exit code {code} without a result: "
+                + _jobs.read_tail(log_path, 400).strip(),
+                "started_at": time.time(),
+                "finished_at": time.time(),
+            }
+            _jobs.write_json(outdir / case_id / bb.CASE_RECORD, rec)
+        times.append(time.monotonic() - t0)
+        progress["finished"] += 1
+        progress["done" if rec.get("status") == "done" else "failed"] += 1
+        progress["case_sec_mean"] = round(sum(times) / len(times), 1)
+        progress["current"] = None
+        print(
+            f"{LOG_PREFIX} case {case_id}: {rec.get('status')}"
+            + (f" ({rec.get('error')})" if rec.get("error") else ""),
+            flush=True,
+        )
+        job.update({"progress": dict(progress)})
+        bb.write_summary(request)
+    job.finish("done", 0)
+    _write_core_progress(job.state)
+    print(
+        f"{LOG_PREFIX} job {job_id} done: {progress['done']} done, {progress['failed']} failed, "
+        f"{progress['skipped']} already done before",
+        flush=True,
+    )
+    return 0
+
+
 def _prepare(tool: str, kwargs: JsonDict) -> JsonDict:
     """The validated request for an approved call, checked as the tool checks it."""
     from pydantic import validate_call
@@ -355,6 +513,10 @@ def _prepare(tool: str, kwargs: JsonDict) -> JsonDict:
         from medmcp_neuro_core.tools.freesurfer.samseg import prepare_samseg_long
 
         return validate_call(prepare_samseg_long)(**kwargs)
+    if tool == "segment_brain_batch":
+        from medmcp_neuro_core.tools.brain_batch import prepare_brain_batch
+
+        return validate_call(prepare_brain_batch)(**kwargs)
     from medmcp_neuro_core.tools.segmentation import prepare_segment_surfaces
 
     return validate_call(prepare_segment_surfaces)(**kwargs)
@@ -388,6 +550,8 @@ def call(tool: str, arguments: str) -> int:
         return 1
     for warning in request.get("warnings", []):
         print(f"{LOG_PREFIX} input warning: {warning}", file=sys.stderr, flush=True)
+    if tool == "segment_brain_batch":
+        return run_batch(request)
     return run(request)
 
 
@@ -399,13 +563,21 @@ def _parser() -> argparse.ArgumentParser:
     c = sub.add_parser("call", help="run an approved tool call as a job")
     c.add_argument("tool", choices=sorted(JOB_TOOLS))
     c.add_argument("arguments", help="the tool call's arguments, as one JSON object")
+    one = sub.add_parser("case", help="(internal) run one case of a running batch")
+    one.add_argument("job_dir")
+    one.add_argument("case_id")
     return p
 
 
 def main(argv: list[str] | None = None) -> None:
     """Console-script entry point."""
     args = _parser().parse_args(argv)
-    code = call(args.tool, args.arguments)
+    if args.command == "case":
+        from medmcp_neuro_core.tools.brain_batch import run_one_case
+
+        code = run_one_case(Path(args.job_dir), args.case_id)
+    else:
+        code = call(args.tool, args.arguments)
     sys.stdout.flush()
     sys.stderr.flush()
     sys.exit(code)

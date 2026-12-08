@@ -307,11 +307,11 @@ FROM ${BASE_IMAGE} AS runtime
 # job: a core that runs stack jobs starts `medmcp-neuro-core-job call <tool>
 # <approved arguments>` in a container of its own for the calls that take a quarter
 # of an hour or more -- run_recon_all, segment_brain with surfaces=True (FastSurfer's
-# surface pipeline), run_samseg and run_samseg_long -- so they outlive the chat and
-# the backend pool. segment_brain asks for a job only with surfaces=True; every other
+# surface pipeline), run_samseg, run_samseg_long and segment_brain_batch (many scans
+# in one job) -- so they outlive the chat and the backend pool. segment_brain asks for a job only with surfaces=True; every other
 # segment_brain call runs as before.
 # watch_sec: how long the core watches a new job for an immediate failure.
-LABEL org.medmcp.stack='{"name": "medmcp-neuro-core", "gpu": true, "tool_timeout_sec": 7200, "skills_path": "/app/src/medmcp_neuro_core/skills", "job": {"command": ["medmcp-neuro-core-job", "call"], "tools": ["run_recon_all", "segment_brain", "run_samseg", "run_samseg_long"], "watch_sec": 10}}'
+LABEL org.medmcp.stack='{"name": "medmcp-neuro-core", "gpu": true, "tool_timeout_sec": 7200, "skills_path": "/app/src/medmcp_neuro_core/skills", "job": {"command": ["medmcp-neuro-core-job", "call"], "tools": ["run_recon_all", "segment_brain", "run_samseg", "run_samseg_long", "segment_brain_batch"], "watch_sec": 10}}'
 LABEL org.medmcp.freesurfer.version="8.2.0" \
       org.medmcp.freesurfer.modified="true"
 

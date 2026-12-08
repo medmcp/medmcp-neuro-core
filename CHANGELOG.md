@@ -12,9 +12,13 @@ Notable, user-visible changes to medmcp-neuro-core. Format follows
 - SAMSEG: `run_samseg` segments one session (any contrasts, e.g. T1w + FLAIR) and estimates intracranial volume (sbTIV) as a background job, without a FreeSurfer licence; `lesion=True` also segments MS lesions. Before, intracranial volume needed recon-all or FastSurfer surfaces and the licence.
 - SAMSEG: `run_samseg_long` segments two or more sessions jointly for brain-volume and lesion change over time; needs the FreeSurfer licence for its registration step.
 - SAMSEG: `samseg_stats` writes SAMSEG's volumes, sbTIV and lesion volume per time point to CSV.
+- `segment_brain_batch` segments many scans (FastSurfer, SAMSEG, or longitudinal SAMSEG per subject) from a confirmed selection as one background job with one volumes CSV; `brain_batch_status` and `stop_brain_batch` follow and stop it. Before, every scan was its own tool call and job.
+- `licence_status` says whether the FreeSurfer licence file is found, missing or invalid, without starting anything or showing its content. Before, the licence was only checked when a run started.
 
 ### Changed
 
+- `segment_brain` also writes the label map as NIfTI on the input's voxel grid (`seg_nifti_path`) for NIfTI QC tools. Before, it wrote only the FastSurfer `.mgz`.
+- Skills: `segmentation` sends many scans to one `segment_brain_batch` job started first, names the paths to longitudinal change normalised by sbTIV with time estimates, and says to check the licence with `licence_status`. Before, it described one scan at a time.
 - `recon_all_status` also follows SAMSEG runs. Before, it covered recon-all and FastSurfer surfaces only.
 - Skills: `segmentation` says when to use SAMSEG and how to normalise by intracranial volume. Before, it recommended FastSurfer's `BrainSegVol`, a brain volume, as the head-size normaliser.
 - Skills: `segmentation` says that white-matter lesions or tumours can be mislabelled by FastSurfer, recon-all and SAMSEG and bias tissue volumes, and points to SAMSEG lesion mode for MS. Before, volumes of such patients were reported without that caveat.
