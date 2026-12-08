@@ -359,3 +359,56 @@ def test_stop_an_ended_batch_and_unknown_ids(workspace: Path) -> None:
         brain_batch_status("nope")
     with pytest.raises(FileNotFoundError):
         stop_brain_batch("nope")
+
+
+def test_resume_reuses_a_case_only_with_unchanged_inputs(workspace: Path, fakes: Path) -> None:
+    """Unchanged (even touched) -> skipped; rewritten or another path -> run again, counted."""
+    manifest = _dataset(workspace, {"sub-01": ["ses-1", "ses-2", "ses-3"]})
+    out = workspace / "resume"
+    args = {"output_dir": str(out), "cases_path": str(manifest), "device": "cpu"}
+    assert _job(args).returncode == 0
+    rec = json.loads((out / "sub-01_ses-1" / "case.json").read_text())
+    (fp,) = rec["inputs"]
+    assert set(fp) == {"path", "size", "mtime_ns", "sha256"} and len(fp["sha256"]) == 64
+
+    anat = workspace / "ds" / "sub-01"
+    # ses-1: touched only (new mtime, same content) -> still done.
+    t1 = anat / "ses-1" / "anat" / "sub-01_ses-1_T1w.nii.gz"
+    os.utime(t1, ns=(fp["mtime_ns"] + 10**9, fp["mtime_ns"] + 10**9))
+    # ses-2: the same path rewritten with other content.
+    write_nifti(anat / "ses-2" / "anat" / "sub-01_ses-2_T1w.nii.gz", zooms=(1.0, 1.0, 1.1))
+    # ses-3: the same case id, another file.
+    other = anat / "ses-3" / "anat" / "sub-01_ses-3_run-2_T1w.nii.gz"
+    write_nifti(other)
+    manifest.write_text(manifest.read_text().replace("sub-01_ses-3_T1w", "sub-01_ses-3_run-2_T1w"))
+
+    req = prepare_brain_batch(**args)  # pyright: ignore[reportArgumentType]
+    assert req["already_done"] == ["sub-01_ses-1"]
+    assert sorted(req["inputs_changed"]) == ["sub-01_ses-2", "sub-01_ses-3"]
+    # The table does not show stale volumes for the changed cases.
+    from medmcp_neuro_core.tools.brain_batch import summary_rows
+
+    status = {r["case_id"]: r["status"] for r in summary_rows(req)}
+    assert status == {"sub-01_ses-1": "done", "sub-01_ses-2": "pending", "sub-01_ses-3": "pending"}
+
+    assert _job(args).returncode == 0
+    (job,) = brain_batch_status()["jobs"]
+    assert job["skipped_already_done"] == 1 and job["rerun_inputs_changed"] == 2
+    assert job["done"] == 2
+    rec3 = json.loads((out / "sub-01_ses-3" / "case.json").read_text())
+    assert rec3["inputs"][0]["path"] == str(other)
+    assert prepare_brain_batch(**args)["inputs_changed"] == []  # pyright: ignore[reportArgumentType]
+
+
+def test_tool_reports_reruns(workspace: Path, fakes: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tool result counts cases that run again because their inputs changed."""
+    manifest = _dataset(workspace, {"sub-01": ["ses-1"]})
+    out = workspace / "r2"
+    assert (
+        _job({"output_dir": str(out), "cases_path": str(manifest), "device": "cpu"}).returncode == 0
+    )
+    write_nifti(workspace / "ds/sub-01/ses-1/anat/sub-01_ses-1_T1w.nii.gz", zooms=(1.0, 1.0, 1.2))
+    monkeypatch.setenv("MEDMCP_JOBS", "1")
+    result = segment_brain_batch(str(out), str(manifest), device="cpu")
+    assert result["n_rerun_inputs_changed"] == 1 and result["n_to_run"] == 1
+    assert result["rerun_inputs_changed"] == ["sub-01_ses-1"]

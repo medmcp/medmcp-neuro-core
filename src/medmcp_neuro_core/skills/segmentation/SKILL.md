@@ -43,7 +43,8 @@ scans; it runs them one after the other, records each scan's result, and
    chat. Do not poll in a loop.
 4. **When done:** `brain_batch_status` lists failed scans with their reason (relay
    them; the same `segment_brain_batch` call again retries them and skips finished
-   ones). Then QC the label maps before analysing: columns `seg_nifti` (NIfTI labels)
+   ones whose input files are unchanged; scans whose files changed since run again and
+   are counted in `n_rerun_inputs_changed`: tell the user). Then QC the label maps before analysing: columns `seg_nifti` (NIfTI labels)
    on `qc_image` (the image they lie on) are what NIfTI QC tools such as
    `qc_segmentation` read; `seg` (`.mgz`) is for the workspace viewer.
 5. Analyse `brain_volumes.csv` with the stats tools (one row per scan: `subject_id`,

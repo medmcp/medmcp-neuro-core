@@ -197,8 +197,11 @@ the other, each in a child process of its own (`medmcp-neuro-core-job case <job_
 crash in one case does not end the batch). Each case ends with
 `<output_dir>/<case_id>/case.json` (done or failed, with the reason) and
 `brain_volumes.csv` is rewritten after each case. Calling the tool again with the same
-arguments continues: a case whose record says done (same method, same images, label
-map still there) is skipped.
+arguments continues: a case whose record says done (same method, label map still
+there) is skipped only if its input files are unchanged. `case.json` records each input's
+resolved path, size, `mtime_ns` and sha256 (milliseconds for a T1w); a different path,
+size or content runs the case again (a file only touched, same content, does not), and
+the result counts these in `n_rerun_inputs_changed`.
 
 MedMCP runs one background job at a time by default and does not queue. While one of
 this stack's runs holds that slot, a new run is not started: the result is
@@ -283,6 +286,9 @@ the only mount), 8 threads:
   (0.05 % apart); sub-tbi04 (3 sessions) 13.6 min, sbTIV 1.738, 1.750, 1.733 L. The licence
   was found at the default place; tptbox `qc_segmentation` read a time point's
   `seg.nii.gz` on its `t1w.base.nii.gz` (alignment `ok`).
+- Resume: two ds000220 scans run, the same call again skipped both (input fingerprints
+  unchanged; sha256 of a 7.7 / 21.5 MB T1w took 13 / 10 ms). Records written before
+  fingerprints existed count as changed and run again.
 - `stop_brain_batch` stopped a running batch (FastSurfer process gone, the finished
   scan kept); the same call again continued with the 6 scans left.
 
