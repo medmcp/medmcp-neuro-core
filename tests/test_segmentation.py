@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from medmcp_neuro_core.tools.segmentation import list_brain_segmentation_labels, segment_brain
-from tests.images import write_nifti
+from tests.images import write_label_map, write_nifti
 
 _SUBPROCESS_RUN = "medmcp_neuro_core.tools.segmentation.subprocess.run"
 _FIND_FASTSURFER = "medmcp_neuro_core.tools.segmentation._find_fastsurfer"
@@ -34,7 +34,7 @@ def _mock_subprocess_run(
     """Fake subprocess.run: create the seg map + a stats file, return success."""
     seg_path = cmd[cmd.index("--asegdkt_segfile") + 1]
     stats_path = cmd[cmd.index("--asegdkt_statsfile") + 1]
-    Path(seg_path).touch()
+    write_label_map(Path(seg_path))
     Path(stats_path).write_text(_FAKE_STATS)
     result = MagicMock()
     result.returncode = 0
@@ -155,7 +155,7 @@ def test_brain_seg_vol_absent_is_tolerated(tmp_path: Path) -> None:
     )
 
     def mock(cmd: list[str], *, capture_output: bool, text: bool, timeout: int) -> MagicMock:
-        Path(cmd[cmd.index("--asegdkt_segfile") + 1]).touch()
+        write_label_map(Path(cmd[cmd.index("--asegdkt_segfile") + 1]))
         Path(cmd[cmd.index("--asegdkt_statsfile") + 1]).write_text(stats_no_measure)
         result = MagicMock()
         result.returncode = 0
@@ -212,8 +212,9 @@ def test_sidecars(tmp_path: Path) -> None:
     """The label map (with its table) and the volume table each have a sidecar."""
     result, _ = _run_with_mock(tmp_path, filename="sub-01_T1w.nii.gz")
     seg_side = tmp_path / "sub-01_T1w_desc-fastsurfer_dseg.json"
+    nifti_side = tmp_path / "sub-01_T1w_res-native_desc-fastsurfer_dseg.json"
     vol_side = Path(str(result["volumes_path"])).with_suffix(".json")
-    assert result["sidecar_paths"] == [str(seg_side), str(vol_side)]
+    assert result["sidecar_paths"] == [str(seg_side), str(nifti_side), str(vol_side)]
     side = json.loads(seg_side.read_text())
     assert side["GeneratedBy"][0]["Tool"] == "segment_brain"
     assert side["Sources"] == [str(tmp_path / "sub-01_T1w.nii.gz")]
@@ -252,7 +253,7 @@ def test_nonzero_exit_with_outputs_succeeds(tmp_path: Path) -> None:
     """Non-zero exit is tolerated when seg + stats were produced (cosmetic failure)."""
 
     def mock(cmd: list[str], *, capture_output: bool, text: bool, timeout: int) -> MagicMock:
-        Path(cmd[cmd.index("--asegdkt_segfile") + 1]).touch()
+        write_label_map(Path(cmd[cmd.index("--asegdkt_segfile") + 1]))
         Path(cmd[cmd.index("--asegdkt_statsfile") + 1]).write_text(_FAKE_STATS)
         result = MagicMock()
         result.returncode = 1
@@ -393,3 +394,17 @@ def test_label_list_cortical_stems_are_bare() -> None:
     # DKT merges these away; they must not reappear.
     assert "frontalpole" not in cortical
     assert "temporalpole" not in cortical
+
+
+def test_label_map_also_written_as_nifti_on_the_input_grid(tmp_path: Path) -> None:
+    """seg_nifti_path: the labels on the input's voxel grid, for NIfTI QC tools."""
+    import nibabel as nib
+
+    result, _ = _run_with_mock(tmp_path)
+    seg_nifti = Path(str(result["seg_nifti_path"]))
+    assert seg_nifti == tmp_path / "sub-01_T1w_res-native_desc-fastsurfer_dseg.nii.gz"
+    table = tmp_path / "sub-01_T1w_res-native_desc-fastsurfer_dseg.tsv"
+    assert table.read_text() == Path(str(result["labels_path"])).read_text()
+    img = nib.load(str(seg_nifti))  # pyright: ignore[reportUnknownMemberType]
+    assert img.shape == (4, 4, 4)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
+    assert "seg_nifti_path" in str(result["_render"])
