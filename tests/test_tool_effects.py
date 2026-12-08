@@ -34,6 +34,10 @@ EXPECTED: dict[str, Effect] = {
     "run_samseg": "writes_new",
     "run_samseg_long": "writes_new",
     "samseg_stats": "writes_new",
+    "segment_brain_batch": "writes_new",
+    "brain_batch_status": "read_only",
+    "stop_brain_batch": "writes_new",
+    "licence_status": "read_only",
 }
 
 # effect: (readOnlyHint, destructiveHint)

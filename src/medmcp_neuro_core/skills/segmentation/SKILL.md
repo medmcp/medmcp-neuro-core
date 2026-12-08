@@ -1,6 +1,6 @@
 ---
 name: segmentation
-description: Workflow for whole-brain segmentation and structure volumetry (e.g. thalamic or hippocampal volume) using FastSurfer, intracranial volume (sbTIV), multi-contrast and MS-lesion-aware segmentation and longitudinal brain-volume change with SAMSEG, and cortical surfaces and thickness with FastSurfer's surface pipeline or FreeSurfer recon-all
+description: Workflow for whole-brain segmentation and structure volumetry (e.g. thalamic or hippocampal volume) using FastSurfer, many scans or a whole cohort in one background batch job, intracranial volume (sbTIV), multi-contrast and MS-lesion-aware segmentation and longitudinal brain-volume change with SAMSEG, and cortical surfaces and thickness with FastSurfer's surface pipeline or FreeSurfer recon-all
 ---
 
 # Brain segmentation & volumetry workflow
@@ -15,6 +15,78 @@ seg-only) to label cortical and subcortical structures and produce a per-structu
   hippocampus, ventricles) or a whole-brain label map.
 - The user wants subcortical/cortical morphometry on a T1w scan.
 
+## Many scans: one batch job, started first
+
+More than two or three scans (a cohort, all sessions of a study): use
+`segment_brain_batch`, never one `segment_brain` / `run_samseg` call per scan and never a
+script that loops over the tools. One call, one approval, one background job for all
+scans; it runs them one after the other, records each scan's result, and
+`brain_volumes.csv` (one row per scan) fills as they finish.
+
+1. **Take the scans from the confirmed selection.** Pass `cases_path` = the
+   `confirmed_path` of medmcp-cohort's `confirm_selection` (columns `subject_id`,
+   `session_id`, `path`, `role`; `session_index` orders the sessions). Do not hard-code
+   paths. Without a selection, a table with one row per scan (subject, session, image)
+   or `cases=[{"subject_id", "session_id", "image"}, ...]` works too. Several roles
+   (T1w, FLAIR, ...): the plain T1 role is found by name; else pass `role`.
+2. **Choose the method** (one per `output_dir`):
+   - `fastsurfer`: structure volumes (FastSurfer names, e.g. `Left-Hippocampus`) and
+     `BrainSegVol` (brain volume, not an ICV). GPU.
+   - `samseg`: SAMSEG on each T1w: volumes and sbTIV (intracranial volume). CPU, no
+     licence.
+   - `samseg_long`: longitudinal SAMSEG per subject over all its sessions (two or
+     more; single-session subjects are listed as problems): the most consistent
+     volumes over time, sbTIV per session. CPU; needs the FreeSurfer licence.
+3. **Start the batch first, then prepare tables while it runs** (clinical table,
+   session intervals, the analysis plan). Give the user `estimated_time` from the
+   result, the `job_id`, and that `brain_batch_status(job_id)` shows progress from any
+   chat. Do not poll in a loop.
+4. **When done:** `brain_batch_status` lists failed scans with their reason (relay
+   them; the same `segment_brain_batch` call again retries them and skips finished
+   ones). Then QC the label maps before analysing: columns `seg_nifti` (NIfTI labels)
+   on `qc_image` (the image they lie on) are what NIfTI QC tools such as
+   `qc_segmentation` read; `seg` (`.mgz`) is for the workspace viewer.
+5. Analyse `brain_volumes.csv` with the stats tools (one row per scan: `subject_id`,
+   `session_id`, `timepoint`, `sbtiv_mm3` or `brain_seg_vol_mm3`, one column per
+   structure in mm³). Rows with `status` other than `done` have no volumes.
+
+**Time on this machine** (DGX Spark, GPU shared, 8 threads, T1w of about 1 mm; measured
+on open data, rough):
+
+| Method | Per | Time |
+|---|---|---|
+| `fastsurfer` | scan | about 1 min (48 s) |
+| `samseg` | scan | about 2 min (105-113 s) |
+| `samseg_long` | subject with 2 sessions | about 10 min (9.2 min); about 5 min more per further session |
+
+So 26 subjects × 2 sessions (52 scans): about an hour with `fastsurfer`, under two
+hours with `samseg`, about four to five hours with `samseg_long`. The result's
+`estimated_time` gives the figure for the batch; say it before starting.
+
+## Longitudinal change normalised to head size (e.g. hippocampal volume over time)
+
+Pick one path before starting and say which:
+
+- **Preferred: `segment_brain_batch(method="samseg_long")`**, one run per subject over
+  all its sessions. Volumes and sbTIV come from one pipeline, and the joint model
+  makes change over time more consistent than separate runs. Needs the licence.
+- **Without a licence, or when FastSurfer's labels are wanted:** a `fastsurfer` batch
+  for the volumes and a `samseg` batch (separate `output_dir`) for sbTIV; join the two
+  CSVs on `case_id`. Say that volumes and ICV then come from two pipelines.
+- **Within a person** the head does not change: compare raw volumes over time and use
+  sbTIV (one value per subject, e.g. the mean over sessions, or the baseline) for
+  comparisons between people. FastSurfer's `BrainSegVol` is no ICV: it shrinks with
+  atrophy.
+
+## The FreeSurfer licence: check, do not assume
+
+Before planning anything that needs the licence (`samseg_long`, `run_samseg_long`,
+`run_recon_all`, `segment_brain(surfaces=True)`), call `licence_status()`. It says
+`found`, `missing` or `invalid` and where it looked (by default
+`<workspace>/.medmcp/licenses/freesurfer.txt`), never the content. Do not skip a
+licence-needing method because you guessed there is no licence, and do not look for
+the file yourself.
+
 ## Which pipeline: segmentation, SAMSEG, FastSurfer surfaces, or FreeSurfer recon-all?
 
 Decide before starting: all but the first run in the background, and some need a licence.
@@ -22,6 +94,7 @@ Decide before starting: all but the first run in the background, and some need a
 | Need | Use | Time | Licence |
 |---|---|---|---|
 | Volumes of subcortical structures or DKT cortical parcels, a label map | `segment_brain(...)` (FastSurfer segmentation) | about 1 min on a GPU | none |
+| The same, or SAMSEG, for **many scans** (a cohort, all sessions) | `segment_brain_batch(output_dir, cases_path=<confirmed selection>, method=...)` | see "Many scans" above, background | only for `samseg_long` |
 | **Intracranial volume** (sbTIV) for head-size normalisation, e.g. hippocampal volume / ICV | `run_samseg([t1w], output_dir)`, then `samseg_stats` | a few minutes CPU, background | none |
 | Segmentation from **several contrasts** or a non-T1 scan (T2w, FLAIR, clinical sequences) | `run_samseg([t1w, flair, ...], output_dir)` | a few minutes, background | none |
 | **MS: brain volumes that lesions do not distort** (lesions not mislabelled as grey matter); not for lesion load, which is LST-AI's (`segment_ms_lesions`, neuro-ms stack) | `run_samseg([t1w, flair], output_dir, lesion=True)` | 15-50 min, background | none |
@@ -196,7 +269,12 @@ lowercased/spaced guess like `left thalamus` will not be found. Call
   `.json` sidecar beside it — the workspace viewer renders MGZ natively, names the
   legend from that table, and you can overlay it on the input by dragging it onto the
   image. The volume CSV (`<stem>_desc-fastsurfer_volumes.csv`) is in
-  `results/medmcp/neuro-core/<the input's folders>/`. To warp it into template space, use `apply_transform` with
+  `results/medmcp/neuro-core/<the input's folders>/`. The same labels are also written
+  as NIfTI on the input's voxel grid (`<stem>_res-native_desc-fastsurfer_dseg.nii.gz`,
+  `seg_nifti_path`): give that one, with the input image, to NIfTI tools such as a
+  segmentation QC. The volumes CSV stays FastSurfer's own (counted on its internal 1 mm
+  grid), so voxel counts on the NIfTI can differ slightly. To warp it into template
+  space, use `apply_transform` with
   `interpolation="NearestNeighbor"` (it's an integer label map).
 - **Runtime** — segmentation is substantially faster on GPU than on CPU. The
   result reports which `device` was used.

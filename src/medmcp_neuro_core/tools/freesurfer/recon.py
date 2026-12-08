@@ -378,7 +378,8 @@ def run_recon_all(
     them with freesurfer_stats when the run is done.
 
     Needs the user's FreeSurfer licence file (free registration), by default at
-    ``<workspace>/.medmcp-workspace/licenses/freesurfer.txt``. The tool checks it (exists,
+    ``<workspace>/.medmcp-workspace/licenses/freesurfer.txt`` (licence_status checks it
+    without starting anything: check, do not assume it is missing). The tool checks it (exists,
     readable, shaped like a licence); when it cannot be used nothing is started and
     ``status`` is ``licence_required`` or ``licence_invalid`` with what to do. Pass
     the licence path as it is: never copy, move, chmod, open or print the file.

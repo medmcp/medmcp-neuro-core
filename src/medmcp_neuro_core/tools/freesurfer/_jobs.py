@@ -37,6 +37,8 @@ STATE_FILE = "state.json"
 # The registry below <workspace>/.medmcp-workspace/.
 REGISTRY_PARTS = ("jobs", "freesurfer")
 LOG_FILE = "job.log"
+# Written by stop_brain_batch; a running batch checks for it between and during cases.
+STOP_FILE = "stop_requested"
 
 # The job refreshes its heartbeat this often. Seen from another container, a
 # heartbeat older than STALE_AFTER_SEC means the job is gone.
@@ -44,6 +46,8 @@ HEARTBEAT_SEC = 10.0
 STALE_AFTER_SEC = 45.0
 
 ACTIVE = frozenset({"starting", "running"})
+# The job kind of segment_brain_batch (many cases in one job).
+BATCH_KIND = "brain-batch"
 Status = Literal["starting", "running", "done", "failed", "stopped", "interrupted", "unknown"]
 
 _SAFE = re.compile(r"[^A-Za-z0-9_.\-]+")
@@ -156,6 +160,36 @@ def write_state(jdir: Path, state: JsonDict) -> None:
     tmp.replace(jdir / STATE_FILE)
 
 
+def write_json(path: Path, data: JsonDict) -> None:
+    """Atomically replace a JSON file (a batch case's record, a batch request)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=2, default=str))
+    tmp.replace(path)
+
+
+def request_stop(jdir: Path) -> None:
+    """Ask a running batch to stop (it checks for this file)."""
+    jdir.mkdir(parents=True, exist_ok=True)
+    (jdir / STOP_FILE).write_text(str(time.time()))
+
+
+def stop_requested(jdir: Path) -> bool:
+    """Whether someone asked the batch to stop."""
+    return (jdir / STOP_FILE).exists()
+
+
+def clear_stop(jdir: Path) -> None:
+    """Remove a stale stop request before (re)starting a batch."""
+    with contextlib.suppress(FileNotFoundError):
+        (jdir / STOP_FILE).unlink()
+
+
+def pid_alive_here(state: JsonDict) -> bool:
+    """Public alias of :func:`_pid_alive_here` (for stop_brain_batch)."""
+    return _pid_alive_here(state)
+
+
 def _pid_alive_here(state: JsonDict) -> bool:
     """Whether the job's pid is alive in this container (same hostname); zombies count dead."""
     pid = state.get("pid")
@@ -233,6 +267,8 @@ def pipeline_name(state: JsonDict | None) -> str:
     kind = str(state.get("kind")) if state else ""
     if kind == KIND:
         return "FastSurfer surfaces (recon-surf)"
+    if kind == BATCH_KIND:
+        return "brain segmentation batch"
     return PIPELINES.get(kind, "FreeSurfer recon-all")
 
 
