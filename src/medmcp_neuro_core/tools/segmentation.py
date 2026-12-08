@@ -10,8 +10,9 @@ background job; that part runs FreeSurfer's programs and needs the user's
 FreeSurfer licence.
 
 Produces a discrete label map (FreeSurfer ``.mgz``, rendered natively by the
-workspace viewer) with its ``_dseg.tsv`` label table beside the input, plus a
-per-structure volume CSV in ``results/medmcp/neuro-core/`` derived from FastSurfer's own
+workspace viewer) with its ``_dseg.tsv`` label table beside the input, the same
+labels as NIfTI on the input's voxel grid (for NIfTI tools such as a segmentation
+QC), plus a per-structure volume CSV in ``results/medmcp/neuro-core/`` derived from FastSurfer's own
 ``segstats`` (no ``mri_segstats``/FreeSurfer dependency). GPU-accelerated through
 torch (CUDA, or Apple MPS); falls back to CPU when no accelerator is present.
 
@@ -35,6 +36,7 @@ from medmcp_neuro_core.tools._neuro import (
     Device,
     cuda_unavailable_note,
     find_binary,
+    labels_to_nifti,
     nii_stem,
     require_image,
     resolve_device,
@@ -169,6 +171,7 @@ class SegmentResult(TypedDict):
     """
 
     seg_path: str
+    seg_nifti_path: str | None
     labels_path: str
     volumes_path: str
     sidecar_paths: list[str]
@@ -522,16 +525,21 @@ def segment_brain(
     Outputs (MedMCP's file convention), each with a ``.json`` sidecar:
         - ``<stem>_desc-fastsurfer_dseg.mgz`` beside the input: the label map, with
           ``<stem>_desc-fastsurfer_dseg.tsv`` (``index``, ``name``) naming its labels.
+        - ``<stem>_res-native_desc-fastsurfer_dseg.nii.gz`` beside the input: the same
+          labels as NIfTI on the input's voxel grid (``seg_nifti_path``: use it, with
+          the input image, for NIfTI tools such as a segmentation QC), with its ``.tsv``.
         - ``<workspace>/results/medmcp/neuro-core/<the input's folders>/
           <stem>_desc-fastsurfer_volumes.csv``: one volume per structure.
     Call list_brain_segmentation_labels() to see the structures and CSV column names.
+    For more than a few scans use segment_brain_batch: one background job for all of them.
 
     With ``surfaces=True`` it also starts FastSurfer's surface pipeline (cortical
     surfaces, cortical thickness and area per region, eTIV) as a background job of
     15 to 30 minutes; follow it with recon_all_status and read the results with
     freesurfer_stats. That part runs FreeSurfer's programs and needs the user's
     FreeSurfer licence (free registration), by default at
-    ``<workspace>/.medmcp-workspace/licenses/freesurfer.txt``. The tool checks it (exists,
+    ``<workspace>/.medmcp-workspace/licenses/freesurfer.txt`` (licence_status checks it
+    without starting anything; do not assume it is missing). The tool checks it (exists,
     readable, shaped like a licence); when it cannot be used the segmentation still
     runs and ``surfaces.status`` is ``licence_required`` or ``licence_invalid`` with
     what to do. Pass the licence path as it is: never copy, move, chmod, open or print
@@ -567,8 +575,9 @@ def segment_brain(
             default location. Must be inside the workspace; pass the path as it is.
 
     Returns:
-        SegmentResult with every path written (``seg_path``, ``labels_path`` the label
-        table, ``volumes_path``, ``sidecar_paths``), plus any non-fatal input warnings.
+        SegmentResult with every path written (``seg_path`` and ``seg_nifti_path`` the
+        label map as ``.mgz`` and NIfTI, ``labels_path`` the label table,
+        ``volumes_path``, ``sidecar_paths``), plus any non-fatal input warnings.
 
     Raises:
         FileNotFoundError: If input_path does not exist.
@@ -617,10 +626,12 @@ def segment_brain(
     if surf_request is not None:
         stats_path = _segment_into_subject(surf_request, binary, resolved_device, seg_path)
         labels_path = _write_volume_tables(stats_path, volumes_path, seg_path)
-        sidecars = _sidecars(seg_path, volumes_path, input_path, params)
+        seg_nifti = _seg_as_nifti(seg_path, input_path, output_dir, warnings)
+        sidecars = _sidecars(seg_path, seg_nifti, volumes_path, input_path, params)
         surf_info, medmcp_job = _start_surfaces(surf_request)
         return _segment_result(
             seg_path,
+            seg_nifti,
             labels_path,
             volumes_path,
             sidecars,
@@ -688,9 +699,11 @@ def segment_brain(
 
         labels_path = _write_volume_tables(stats_path, volumes_path, seg_path)
 
-    sidecars = _sidecars(seg_path, volumes_path, input_path, params)
+    seg_nifti = _seg_as_nifti(seg_path, input_path, output_dir, warnings)
+    sidecars = _sidecars(seg_path, seg_nifti, volumes_path, input_path, params)
     return _segment_result(
         seg_path,
+        seg_nifti,
         labels_path,
         volumes_path,
         sidecars,
@@ -702,14 +715,49 @@ def segment_brain(
     )
 
 
+def _seg_as_nifti(
+    seg_path: Path, input_path: Path, output_dir: Path | None, warnings: list[str]
+) -> Path | None:
+    """The label map as NIfTI on the input's voxel grid; None (and a warning) if that fails.
+
+    FastSurfer segments a conformed copy of the input (1 mm, 256 cube); the labels are
+    put back onto the input's grid by nearest neighbour, beside the input as
+    ``<stem>_res-native_desc-fastsurfer_dseg.nii.gz`` with the ``.mgz``'s label table.
+    The volumes CSV stays FastSurfer's own (counted on its conformed grid).
+    """
+    try:
+        dst = _outputs.derived_path(
+            input_path,
+            desc=DESC,
+            suffix="dseg",
+            entities={"res": "native"},
+            ext=".nii.gz",
+            output_dir=output_dir,
+        )
+        labels_to_nifti(seg_path, dst, reference=input_path)
+        table = _outputs.label_table_path(seg_path)
+        if table.exists():
+            shutil.copyfile(table, _outputs.label_table_path(dst))
+        return dst
+    except Exception as exc:  # the .mgz and the volumes are there; only the copy failed
+        warnings.append(f"The NIfTI copy of the label map could not be written ({exc}).")
+        return None
+
+
 def _sidecars(
-    seg_path: Path, volumes_path: Path, input_path: Path, params: dict[str, object]
+    seg_path: Path,
+    seg_nifti: Path | None,
+    volumes_path: Path,
+    input_path: Path,
+    params: dict[str, object],
 ) -> list[str]:
-    """The sidecars of the label map (its label table included) and the volume CSV."""
-    return [
-        sidecar(seg_path, "segment_brain", [input_path], {"method": "FastSurferVINN", **params}),
-        sidecar(volumes_path, "segment_brain", [input_path, seg_path], params),
-    ]
+    """The sidecars of the label map(s) (label tables included) and the volume CSV."""
+    method = {"method": "FastSurferVINN", **params}
+    out = [sidecar(seg_path, "segment_brain", [input_path], method)]
+    if seg_nifti is not None:
+        out.append(sidecar(seg_nifti, "segment_brain", [input_path, seg_path], method))
+    out.append(sidecar(volumes_path, "segment_brain", [input_path, seg_path], params))
+    return out
 
 
 def _write_volume_tables(stats_path: Path, volumes_path: Path, seg_path: Path) -> Path:
@@ -801,6 +849,7 @@ _SURFACES_RENDER = (
 
 def _segment_result(
     seg_path: Path,
+    seg_nifti: Path | None,
     labels_path: Path,
     volumes_path: Path,
     sidecar_paths: list[str],
@@ -812,6 +861,7 @@ def _segment_result(
 ) -> SegmentResult:
     result: SegmentResult = {
         "seg_path": str(seg_path),
+        "seg_nifti_path": str(seg_nifti) if seg_nifti is not None else None,
         "labels_path": str(labels_path),
         "volumes_path": str(volumes_path),
         "sidecar_paths": sidecar_paths,
@@ -827,10 +877,14 @@ def _segment_result(
             "Report the segmentation result as a compact key-value list:\n"
             "  Input:      <input_path>\n"
             "  Seg labels: <seg_path>\n"
+            "  Seg NIfTI:  <seg_nifti_path> (on the input's grid; for QC)\n"
             "  Labels:     <labels_path>\n"
             "  Device:     <device>\n"
             "  Volumes:    <volumes_path>\n"
             "Substitute values from the result dict. Omit internal keys.\n"
+            "For a visual or automatic QC with NIfTI tools (e.g. qc_segmentation), give "
+            "seg_nifti_path together with input_path; the .mgz is for the workspace "
+            "viewer.\n"
             "NEXT ACTION: Tell the user the output paths. If they want a specific "
             "structure (e.g. thalamus), read the CSV at volumes_path and report the "
             "matching row(s) — the 'structure' column uses FastSurfer StructNames such "

@@ -257,3 +257,70 @@ def find_binary(name: str, env_var: str) -> str | None:
     if sibling.is_file() and os.access(sibling, os.X_OK):
         return str(sibling)
     return None
+
+
+def labels_to_nifti(src: Path, dst: Path, reference: Path | None = None) -> Path:
+    """Write an integer label map (e.g. a FreeSurfer ``.mgz``) as NIfTI.
+
+    With *reference* on another voxel grid, the labels are resampled onto the
+    reference's grid by nearest neighbour (no new label values, no blending), so the
+    NIfTI overlays the reference image voxel for voxel. Both images must be in the
+    same world (scanner) space, as FastSurfer's conformed output and its input are.
+
+    Returns:
+        *dst*.
+
+    Raises:
+        ValueError: *src* or *reference* is not a 3D spatial image.
+    """
+    import nibabel as nib
+    import numpy as np
+    from nibabel.spatialimages import SpatialImage
+
+    seg = nib.load(str(src))  # pyright: ignore[reportUnknownMemberType]
+    if not isinstance(seg, SpatialImage):
+        raise ValueError(f"{src} is not a spatial image")
+    affine: Any = seg.affine
+    data: NDArray[Any] = np.asanyarray(seg.dataobj)
+    if reference is not None:
+        ref = nib.load(str(reference))  # pyright: ignore[reportUnknownMemberType]
+        if not isinstance(ref, SpatialImage):
+            raise ValueError(f"{reference} is not a spatial image")
+        shape = tuple(int(s) for s in ref.shape[:3])
+        if not is_same_grid(seg.shape, seg.affine, shape, ref.affine):
+            from nibabel import processing
+
+            resample: Any = processing.resample_from_to  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+            moved: Any = resample(seg, (shape, ref.affine), order=0, mode="constant", cval=0)
+            data = np.asanyarray(moved.dataobj)
+        affine = ref.affine
+    labels = np.rint(np.asarray(data, dtype=np.float64)).astype(np.int32)
+    if labels.size and labels.min() >= np.iinfo(np.int16).min and labels.max() <= 32767:
+        labels = labels.astype(np.int16)
+    out = nib.Nifti1Image(labels, affine)
+    out.set_qform(affine, code=1)  # pyright: ignore[reportUnknownMemberType]
+    out.set_sform(affine, code=1)  # pyright: ignore[reportUnknownMemberType]
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    nib.save(out, str(dst))  # pyright: ignore[reportUnknownMemberType]
+    return dst
+
+
+def image_to_nifti(src: Path, dst: Path) -> Path:
+    """Write an image (e.g. an ``.mgz``) as NIfTI on the same grid, values unchanged.
+
+    Raises:
+        ValueError: *src* is not a spatial image.
+    """
+    import nibabel as nib
+    import numpy as np
+    from nibabel.spatialimages import SpatialImage
+
+    img = nib.load(str(src))  # pyright: ignore[reportUnknownMemberType]
+    if not isinstance(img, SpatialImage):
+        raise ValueError(f"{src} is not a spatial image")
+    out = nib.Nifti1Image(np.asanyarray(img.dataobj), img.affine)
+    out.set_qform(img.affine, code=1)  # pyright: ignore[reportUnknownMemberType]
+    out.set_sform(img.affine, code=1)  # pyright: ignore[reportUnknownMemberType]
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    nib.save(out, str(dst))  # pyright: ignore[reportUnknownMemberType]
+    return dst
