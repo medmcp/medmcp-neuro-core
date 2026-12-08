@@ -650,6 +650,11 @@ def recon_all_status(job_or_subject: str | None = None) -> JsonDict:
             raise FileNotFoundError(f"No subject folder {subject_dir} and no run recorded for it")
     else:
         match = next((s for s in states if s.get("job_id") == key), None)
+        if match is not None and match.get("kind") == _jobs.BATCH_KIND:
+            # A segmentation batch has no single subject folder: its own status tool.
+            from medmcp_neuro_core.tools.brain_batch import brain_batch_status
+
+            return brain_batch_status(key)
         if match is None:
             by_subject = [s for s in states if s.get("subject_id") == key]
             if len(by_subject) > 1:

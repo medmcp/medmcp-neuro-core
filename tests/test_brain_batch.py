@@ -270,6 +270,9 @@ def test_fastsurfer_batch_runs_records_and_resumes(workspace: Path, fakes: Path)
 
     status = brain_batch_status()
     assert len(status["jobs"]) == 1 and status["jobs"][0]["status"] == "done"
+    from medmcp_neuro_core.tools.freesurfer.recon import recon_all_status
+
+    assert recon_all_status(status["jobs"][0]["job_id"])["done"] == 2
     one = brain_batch_status(status["jobs"][0]["job_id"])
     assert one["done"] == 2 and one["failed"] == 1
     assert one["failed_cases"][0]["case_id"] == "sub-02_ses-1"
