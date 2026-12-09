@@ -22,24 +22,24 @@ mcp = FastMCP("medmcp-neuro-core")
 # takes no version argument and otherwise reports the mcp library's version.
 mcp._mcp_server.version = __version__  # pyright: ignore[reportPrivateUsage]
 
-mcp.add_tool(skull_strip, **tool_effect("writes_new"))
+mcp.add_tool(skull_strip, **tool_effect("writes_new", "gpu"))
 mcp.add_tool(warmup, **tool_effect("read_only"))
-mcp.add_tool(register_to_template, **tool_effect("writes_new"))
-mcp.add_tool(coregister, **tool_effect("writes_new"))
-mcp.add_tool(apply_transform, **tool_effect("writes_new"))
-mcp.add_tool(average_repeats, **tool_effect("writes_new"))
-mcp.add_tool(segment_brain, **tool_effect("writes_new"))
-mcp.add_tool(list_brain_segmentation_labels, **tool_effect("read_only"))
-mcp.add_tool(select_mask_of_interest, **tool_effect("writes_new"))
-mcp.add_tool(super_resolve, **tool_effect("writes_new"))
-mcp.add_tool(list_atlases, **tool_effect("read_only"))
-mcp.add_tool(lesion_load_by_atlas, **tool_effect("writes_new"))
-mcp.add_tool(lesion_frequency_map, **tool_effect("writes_new"))
+mcp.add_tool(register_to_template, **tool_effect("writes_new", "cpu"))
+mcp.add_tool(coregister, **tool_effect("writes_new", "cpu"))
+mcp.add_tool(apply_transform, **tool_effect("writes_new", "cpu"))
+mcp.add_tool(average_repeats, **tool_effect("writes_new", "cpu"))
+mcp.add_tool(segment_brain, **tool_effect("writes_new", "gpu"))
+mcp.add_tool(list_brain_segmentation_labels, **tool_effect("read_only", "cpu"))
+mcp.add_tool(select_mask_of_interest, **tool_effect("writes_new", "cpu"))
+mcp.add_tool(super_resolve, **tool_effect("writes_new", "gpu"))
+mcp.add_tool(list_atlases, **tool_effect("read_only", "cpu"))
+mcp.add_tool(lesion_load_by_atlas, **tool_effect("writes_new", "cpu"))
+mcp.add_tool(lesion_frequency_map, **tool_effect("writes_new", "cpu"))
 # FreeSurfer 8.2.0 (needs the user's licence): recon-all as a background job, the
 # status of recon-all and FastSurfer-surface runs, and their stats.
-mcp.add_tool(run_recon_all, **tool_effect("writes_new"))
-mcp.add_tool(recon_all_status, **tool_effect("read_only"))
-mcp.add_tool(freesurfer_stats, **tool_effect("writes_new"))
+mcp.add_tool(run_recon_all, **tool_effect("writes_new", "cpu"))
+mcp.add_tool(recon_all_status, **tool_effect("read_only", "cpu"))
+mcp.add_tool(freesurfer_stats, **tool_effect("writes_new", "cpu"))
 
 
 def server_config() -> dict[str, object]:
