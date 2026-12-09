@@ -7,6 +7,8 @@ Notable, user-visible changes to medmcp-neuro-core. Format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
 ### Changed
 
 - Outputs follow MedMCP's file convention (`_outputs.py` from medmcp-template): images derived from an image lie beside it as `<stem>[_space-X]…_desc-<method>[_<suffix>]`, tables, figures and logs go to `<workspace>/results/medmcp/neuro-core/` (one case's under its source's folders), and every output gets a `.json` sidecar. An `output_dir` or file name you give is used as given. Results now return every path they wrote (`sidecar_path(s)`, `transform_paths`, `label_table_path(s)`).
