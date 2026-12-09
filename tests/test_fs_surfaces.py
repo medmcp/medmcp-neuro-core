@@ -20,7 +20,7 @@ from medmcp_neuro_core.tools.freesurfer import _jobs
 from medmcp_neuro_core.tools.freesurfer._env import freesurfer_env
 from medmcp_neuro_core.tools.freesurfer.recon import recon_all_status
 from medmcp_neuro_core.tools.segmentation import segment_brain
-from tests.conftest import write_fake_licence, write_running_job
+from tests.conftest import write_fake_licence, write_fs_nifti, write_running_job
 
 FAKE_FASTSURFER = """#!/usr/bin/env bash
 # Stand-in for run_fastsurfer.sh: --sid <s> --sd <sd> (--seg_only | --surf_only) ...
@@ -109,7 +109,7 @@ def test_without_licence_segmentation_still_runs(
     assert result["medmcp_job"] is None
     assert Path(result["seg_path"]).exists()
     assert "licence" in result["_render"]
-    assert not (workspace / ".medmcp" / "freesurfer" / "jobs").exists()
+    assert not (workspace / ".medmcp-workspace" / "jobs" / "freesurfer").exists()
 
 
 def test_core_job_request(
@@ -126,7 +126,7 @@ def test_core_job_request(
     assert surfaces["job_id"] == _jobs.job_id_for(subject)
     # The segmentation went to the subject folder; the usual outputs sit beside it.
     assert (subject / "mri" / "aseg.auto.mgz").exists()
-    assert Path(result["seg_path"]) == workspace / "out" / "sub-01_T1w_dseg.mgz"
+    assert Path(result["seg_path"]) == workspace / "out" / "sub-01_T1w_desc-fastsurfer_dseg.mgz"
     assert "Left-Thalamus" in Path(result["volumes_path"]).read_text()
     # Only the segmentation ran: recon-surf is the job's.
     assert (subject / "calls.txt").read_text().split().count("surf") == 0
@@ -178,7 +178,7 @@ def test_busy_job_slot_waits_and_is_not_a_licence_problem(
     assert sorted(p.name for p in lic.parent.iterdir()) == ["license.txt"]
 
     # Once the slot is free, the same call (retry_call) asks for the job.
-    jdir = workspace / ".medmcp" / "freesurfer" / "jobs" / busy
+    jdir = workspace / ".medmcp-workspace" / "jobs" / "freesurfer" / busy
     state = _jobs.read_state(jdir)
     assert state is not None
     _jobs.write_state(jdir, {**state, "status": "done"})
@@ -319,3 +319,27 @@ def test_freesurfer_env_is_for_children_only(tmp_path: Path) -> None:
     assert env["FS_V8_XOPTS"] == "0"
     assert base == {"PATH": "/usr/bin"}
     assert "FREESURFER_HOME" not in os.environ
+
+
+def test_default_subject_folder_is_in_the_results(
+    workspace: Path, licence: Path, fake_fastsurfer: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without output_dir: label map beside the T1, FastSurfer's subject in the results."""
+    monkeypatch.setenv("MEDMCP_JOBS", "1")
+    case = workspace / "IXI" / "IXI002"
+    case.mkdir(parents=True)
+    t1 = write_fs_nifti(case / "sub-01_T1w.nii.gz", (64, 64, 48), (1.0, 1.0, 1.0))
+    result = segment_brain(t1, device="cpu", surfaces=True)
+    results = workspace / "results" / "medmcp" / "neuro-core" / "IXI" / "IXI002"
+    surfaces = result["surfaces"]
+    assert surfaces is not None
+    assert surfaces["subject_dir"] == str(results / "fastsurfer" / "sub-01_T1w")
+    assert result["seg_path"] == str(case / "sub-01_T1w_desc-fastsurfer_dseg.mgz")
+    assert result["volumes_path"] == str(results / "sub-01_T1w_desc-fastsurfer_volumes.csv")
+    # The data folder gets only the label map, its table and sidecar.
+    assert sorted(p.name for p in case.iterdir()) == [
+        "sub-01_T1w.nii.gz",
+        "sub-01_T1w_desc-fastsurfer_dseg.json",
+        "sub-01_T1w_desc-fastsurfer_dseg.mgz",
+        "sub-01_T1w_desc-fastsurfer_dseg.tsv",
+    ]

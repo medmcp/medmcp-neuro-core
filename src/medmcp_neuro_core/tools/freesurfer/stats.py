@@ -17,6 +17,8 @@ import sys
 from pathlib import Path
 from typing import Any, TypedDict
 
+from medmcp_neuro_core import _outputs
+from medmcp_neuro_core.tools._neuro import STACK, sidecar
 from medmcp_neuro_core.tools.freesurfer._statsfile import StatsFile, read_stats
 from medmcp_neuro_core.tools.freesurfer._workspace import resolve_inside, workspace_root
 from medmcp_neuro_core.tools.freesurfer.recon import RESEARCH_NOTE
@@ -79,6 +81,7 @@ class FreeSurferStatsResult(TypedDict):
     parcels_csv: str
     measures_csv: str
     qc_png: str | None
+    sidecar_paths: list[str]
     parcellation: str
     hemispheres: dict[str, dict[str, float]]
     key_measures_mm3: dict[str, float]
@@ -94,6 +97,19 @@ def _write_csv(path: Path, header: list[str], rows: list[list[Any]]) -> None:
         writer.writerows(rows)
 
 
+def _stats_folder(subject: Path, ws: Path | None) -> Path | None:
+    """Where a subject's tables go when the user named no folder (``None``: the default).
+
+    The default is the subject folder's own folders under
+    ``results/medmcp/neuro-core/`` (MedMCP's file convention for one case's results).
+    A subject that already lies there (the default subjects folder of run_recon_all
+    or segment_brain) gets its tables beside it, in its subjects folder, instead of
+    under a second ``results/medmcp/neuro-core/`` inside the first.
+    """
+    in_results = (_outputs.results_root(ws) / STACK).resolve()
+    return subject.parent if subject.is_relative_to(in_results) else None
+
+
 def freesurfer_stats(
     subject_dir: str, output_dir: str | None = None, qc_snapshot: bool = True
 ) -> JsonDict:
@@ -103,21 +119,28 @@ def freesurfer_stats(
     (aseg.stats), cortical thickness / area / volume per Desikan-Killiany region and
     hemisphere (lh/rh.aparc.stats), and the global measures (eTIV, total grey and
     white matter, mean thickness per hemisphere, ...). Optionally also a QC image of
-    the segmentation over the T1.
+    the segmentation over the T1. Each file is named after the subject
+    (``<subject>_aseg_volumes.csv``, ``<subject>_aparc_cortical.csv``,
+    ``<subject>_global_measures.csv``, ``<subject>_qc_aparc_aseg.png``) and gets a
+    ``.json`` sidecar (MedMCP's file convention). The subject folder itself is not
+    touched.
 
     Args:
         subject_dir: The subject folder (absolute path): ``<output_dir>/<subject_id>``
             of run_recon_all, or ``surfaces.subject_dir`` of segment_brain with
             surfaces=True, with the run finished.
-        output_dir: Where to write the CSVs and the QC image. Default:
-            ``<subject_dir>/medmcp_stats``.
-        qc_snapshot: Also write ``qc_aparc_aseg.png`` (aparc+aseg over the T1, three
-            slices).
+        output_dir: A folder the user asked for (in the workspace); used as given.
+            Leave empty for ``<workspace>/results/medmcp/neuro-core/<the subject
+            folder's folders>/``, or, for a subject that is already in the results
+            (run_recon_all's and segment_brain's default), its subjects folder.
+        qc_snapshot: Also write ``<subject>_qc_aparc_aseg.png`` (aparc+aseg over the
+            T1, three slices).
 
     Returns:
-        Paths of the CSVs (``volumes_csv``, ``parcels_csv``, ``measures_csv``) and the
-        ``qc_png``, per-hemisphere mean thickness and white-surface area, the key
-        global volumes (eTIV, BrainSegVol, ...) and every aseg structure's volume.
+        Paths of the CSVs (``volumes_csv``, ``parcels_csv``, ``measures_csv``), the
+        ``qc_png`` and the ``sidecar_paths``, per-hemisphere mean thickness and
+        white-surface area, the key global volumes (eTIV, BrainSegVol, ...) and every
+        aseg structure's volume.
     """
     ws = workspace_root()
     subject = resolve_inside(subject_dir, "subject_dir", ws)
@@ -136,8 +159,11 @@ def freesurfer_stats(
             "finished for this subject (check recon_all_status), or it is not a FreeSurfer "
             "subject folder."
         )
-    out = resolve_inside(output_dir, "output_dir", ws) if output_dir else subject / "medmcp_stats"
-    out.mkdir(parents=True, exist_ok=True)
+    out_dir = resolve_inside(output_dir, "output_dir", ws) if output_dir else None
+    folder = out_dir if out_dir is not None else _stats_folder(subject, ws)
+
+    def target(what: str, ext: str) -> Path:
+        return _outputs.result_path(STACK, what, ext, source=subject, output_dir=folder)
 
     aseg = read_stats(needed["aseg.stats"])
     hemis: dict[str, StatsFile] = {
@@ -153,7 +179,7 @@ def freesurfer_stats(
         volume = row.get("Volume_mm3", "")
         volume_rows.append([name, row.get("SegId", ""), row.get("NVoxels", ""), volume])
         aseg_volumes[name] = float(volume)
-    volumes_csv = out / "aseg_volumes.csv"
+    volumes_csv = target("aseg_volumes", ".csv")
     _write_csv(volumes_csv, ["structure", "seg_id", "n_voxels", "volume_mm3"], volume_rows)
 
     # Cortical regions, both hemispheres.
@@ -163,7 +189,7 @@ def freesurfer_stats(
         for row in stats.rows:
             # Verbatim strings: exactly the digits FreeSurfer wrote.
             parcel_rows.append([hemi, *[row[c] for c in columns]])
-    parcels_csv = out / "aparc_cortical.csv"
+    parcels_csv = target("aparc_cortical", ".csv")
     _write_csv(parcels_csv, ["hemisphere", *[_PARCEL_COLUMNS[c] for c in columns]], parcel_rows)
 
     # Global measures from all three files.
@@ -171,7 +197,7 @@ def freesurfer_stats(
     for source, stats in (("aseg", aseg), ("lh.aparc", hemis["lh"]), ("rh.aparc", hemis["rh"])):
         for m in stats.measures:
             measure_rows.append([source, m.name, m.description, m.value, m.unit])
-    measures_csv = out / "global_measures.csv"
+    measures_csv = target("global_measures", ".csv")
     _write_csv(measures_csv, ["source", "measure", "description", "value", "unit"], measure_rows)
 
     hemispheres: dict[str, dict[str, float]] = {}
@@ -191,10 +217,25 @@ def freesurfer_stats(
         try:
             from medmcp_neuro_core.tools.freesurfer._qc import qc_snapshot as _snapshot
 
-            qc_png = str(_snapshot(subject, out / "qc_aparc_aseg.png"))
+            qc_png = str(_snapshot(subject, target("qc_aparc_aseg", ".png")))
         except Exception as exc:  # the numbers stand without the picture
             print(f"[medmcp-freesurfer] QC snapshot failed: {exc}", file=sys.stderr, flush=True)
             notes.append(f"QC snapshot not written: {exc}")
+
+    params: dict[str, object] = {"parcellation": parc_stem}
+    sidecars = [
+        sidecar(volumes_csv, "freesurfer_stats", [needed["aseg.stats"]], params),
+        sidecar(
+            parcels_csv,
+            "freesurfer_stats",
+            [needed["lh.aparc.stats"], needed["rh.aparc.stats"]],
+            params,
+        ),
+        sidecar(measures_csv, "freesurfer_stats", [str(p) for p in needed.values()], params),
+    ]
+    if qc_png is not None:
+        sidecar(Path(qc_png), "freesurfer_stats", [str(subject / "mri")], params)
+        sidecars.append(str(_outputs.sidecar_path(qc_png)))
 
     result: FreeSurferStatsResult = {
         "subject_dir": str(subject),
@@ -202,6 +243,7 @@ def freesurfer_stats(
         "parcels_csv": str(parcels_csv),
         "measures_csv": str(measures_csv),
         "qc_png": qc_png,
+        "sidecar_paths": sidecars,
         "parcellation": parc_label,
         "hemispheres": hemispheres,
         "key_measures_mm3": key_measures,

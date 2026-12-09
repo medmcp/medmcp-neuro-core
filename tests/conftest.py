@@ -70,6 +70,18 @@ def write_fs_nifti(path: Path, shape: tuple[int, ...], zooms: tuple[float, ...])
     return path
 
 
+@pytest.fixture(autouse=True)
+def _default_workspace(  # pyright: ignore[reportUnusedFunction]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every test runs in a workspace (``tmp_path``) unless it names another.
+
+    Where outputs go depends on the workspace (MedMCP's file convention); without
+    this, the host's own mounts would decide it.
+    """
+    monkeypatch.setenv("MEDMCP_WORKSPACE", str(tmp_path))
+
+
 @pytest.fixture
 def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """A workspace root (``MEDMCP_WORKSPACE``) with no licence in it."""
@@ -95,7 +107,7 @@ def write_fake_licence(path: Path) -> Path:
 @pytest.fixture
 def licence(workspace: Path) -> Path:
     """A synthetic licence file at the default location (not a real key)."""
-    return write_fake_licence(workspace / ".medmcp" / "licenses" / "freesurfer.txt")
+    return write_fake_licence(workspace / ".medmcp-workspace" / "licenses" / "freesurfer.txt")
 
 
 @pytest.fixture
@@ -114,7 +126,7 @@ def write_running_job(workspace: Path, subject_id: str = "busy01", kind: str = "
     subject = workspace / "subjects" / subject_id
     job_id = _jobs.job_id_for(subject)
     _jobs.write_state(
-        workspace / ".medmcp" / "freesurfer" / "jobs" / job_id,
+        workspace / ".medmcp-workspace" / "jobs" / "freesurfer" / job_id,
         {
             "job_id": job_id,
             "kind": kind,

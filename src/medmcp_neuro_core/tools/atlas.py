@@ -22,8 +22,9 @@ import sys
 from pathlib import Path
 from typing import Any, TypedDict
 
+from medmcp_neuro_core import _outputs
 from medmcp_neuro_core.tools._atlas import ATLASES, AtlasName, load_atlas
-from medmcp_neuro_core.tools._neuro import is_same_grid, nii_stem
+from medmcp_neuro_core.tools._neuro import STACK, is_same_grid, nii_stem, sidecar
 from medmcp_neuro_core.tools._overlap import Row, frequency, lesion_voxels
 from medmcp_neuro_core.tools._template import get_mni152_1mm
 from medmcp_neuro_core.tools.registration import (
@@ -32,6 +33,8 @@ from medmcp_neuro_core.tools.registration import (
 )
 
 _MNI_SPACE = "MNI152NLin2009cAsym"
+#: The ``desc-`` of what ANTs warps or resamples here (MedMCP's file convention).
+_DESC = "ants"
 _TIMEOUT = 3600
 _MAX_LISTED_ROWS = 20
 
@@ -95,6 +98,8 @@ class LesionLoadResult(TypedDict):
     rows_with_lesion: list[Row]
     corticospinal_rows: list[Row]
     warped_atlas_path: str | None
+    label_table_path: str | None
+    sidecar_paths: list[str]
     attribution: str
     _render: str
 
@@ -110,6 +115,7 @@ class LesionFrequencyResult(TypedDict):
     voxels_with_any_lesion: int
     template_path: str
     template_space_masks: list[str]
+    sidecar_paths: list[str]
     attribution: str
     _render: str
 
@@ -202,7 +208,16 @@ def lesion_load_by_atlas(
 
     Voxels with a mask value > 0.5 count as lesion.
 
-    Output columns (CSV ``{stem}_atlas-{atlas}_lesionload.csv``):
+    Outputs (MedMCP's file convention), each with a ``.json`` sidecar:
+        - ``<workspace>/results/medmcp/neuro-core/<the mask's folders>/
+          {stem}_atlas-{atlasName}_lesionload.csv`` — the table.
+        - with ``save_warped_atlas``, beside the mask: a label atlas as
+          ``{stem}_atlas-{atlasName}_desc-ants_dseg.nii.gz`` (+ ``_dseg.tsv`` naming
+          its regions), a tract atlas as the folder ``{stem}_atlas-{atlasName}_desc-ants/``
+          with one map per tract (``{atlasName}``: the atlas name in camelCase,
+          e.g. ``pandoraTractseg``).
+
+    Output columns:
         Label atlas: ``region_volume_mm3``, ``lesion_in_region_mm3``,
         ``percent_region_lesioned``, ``percent_lesion_in_region``; plus an
         ``outside atlas`` row.
@@ -226,13 +241,15 @@ def lesion_load_by_atlas(
         probability_threshold: Probability (0-1] at or above which a tract-map voxel
             belongs to the tract, for the thresholded columns. Default 0.25.
             Ignored for label atlases.
-        output_dir: Where the CSV is written. Defaults to the mask's directory.
+        output_dir: A folder the user asked for; every output goes into it as is, with
+            the names above. Leave empty for the default places above.
         save_warped_atlas: Also write the atlas as warped onto the mask grid (label
             map, or one map per tract in a folder) for visual QC.
 
     Returns:
-        ``LesionLoadResult`` with the CSV path, the rows that overlap the lesion,
-        the corticospinal-tract rows (tract atlases), and the atlas attribution.
+        ``LesionLoadResult`` with the CSV path, the warped atlas and its label table
+        (if saved), the sidecars, the rows that overlap the lesion, the
+        corticospinal-tract rows (tract atlases), and the atlas attribution.
 
     Raises:
         FileNotFoundError: If the mask or a transform file does not exist.
@@ -263,18 +280,29 @@ def lesion_load_by_atlas(
 
     prepared = load_atlas(atlas)
     spec = prepared.spec
-    out_dir = output_dir if output_dir is not None else lesion_mask_path.parent
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stem = nii_stem(lesion_mask_path)
-    csv_path = out_dir / f"{stem}_atlas-{atlas}_lesionload.csv"
+    csv_path = _outputs.result_path(
+        STACK,
+        f"atlas-{_outputs.entity_value(atlas)}_lesionload",
+        ".csv",
+        source=lesion_mask_path,
+        output_dir=output_dir,
+    )
 
     warped_path: Path | None = None
     if save_warped_atlas:
         if spec.kind == "labels":
-            warped_path = out_dir / f"{stem}_atlas-{atlas}_dseg.nii.gz"
+            warped_path = _outputs.derived_path(
+                lesion_mask_path,
+                desc=_DESC,
+                entities={"atlas": atlas},
+                suffix="dseg",
+                ext=".nii.gz",
+                output_dir=output_dir,
+            )
         else:
-            warped_path = out_dir / f"{stem}_atlas-{atlas}_probseg"
-            warped_path.mkdir(parents=True, exist_ok=True)
+            warped_path = _outputs.derived_set_folder(
+                lesion_mask_path, desc=_DESC, entities={"atlas": atlas}, output_dir=output_dir
+            )
 
     entries: list[dict[str, object]] = [
         {
@@ -319,6 +347,20 @@ def lesion_load_by_atlas(
     hit.sort(key=lambda r: _num(r, key), reverse=True)
     cst = [r for r in rows if "corticospinal" in str(r.get(name_key, "")).lower()]
 
+    params: dict[str, object] = {
+        "atlas": atlas,
+        "mask_in_template_space": mask_in_template_space,
+        "probability_threshold": probability_threshold if spec.kind == "probabilistic" else None,
+    }
+    sources = [str(lesion_mask_path), *transforms]
+    sidecars = [sidecar(csv_path, "lesion_load_by_atlas", sources, params)]
+    label_table: str | None = None
+    if warped_path is not None:
+        sidecars.append(sidecar(warped_path, "lesion_load_by_atlas", sources, params))
+        if spec.kind == "labels":
+            names = {int(e.index): str(e.name) for e in prepared.entries}
+            label_table = str(_outputs.write_label_table(warped_path, names))
+
     if mask_in_template_space:
         method = f"atlas resampled onto the mask grid (identity, {interp}); mask in {_MNI_SPACE}"
     else:
@@ -345,6 +387,8 @@ def lesion_load_by_atlas(
         "rows_with_lesion": hit[:_MAX_LISTED_ROWS],
         "corticospinal_rows": cst,
         "warped_atlas_path": str(warped_path) if warped_path is not None else None,
+        "label_table_path": label_table,
+        "sidecar_paths": sidecars,
         "attribution": spec.attribution,
         "_render": (
             "DISPLAY RULES — follow exactly:\n"
@@ -367,6 +411,10 @@ def lesion_load_by_atlas(
 
 
 # ── lesion_frequency_map ───────────────────────────────────────────────────────
+
+
+def _transform_list(value: object) -> list[str]:
+    return [str(v) for v in value] if isinstance(value, list) else []  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
 
 
 def _load(path: Path) -> tuple[Any, Any]:
@@ -409,7 +457,7 @@ def _plot(freq_path: Path, template: Path, fig_path: Path, n: int) -> None:
 
 def lesion_frequency_map(
     lesion_mask_paths: list[Path],
-    output_dir: Path,
+    output_dir: Path | None = None,
     forward_transforms_list: list[list[str]] | None = None,
     output_prefix: str = "cohort",
 ) -> LesionFrequencyResult:
@@ -428,22 +476,25 @@ def lesion_frequency_map(
           list from ``register_to_template`` per mask, same order); each mask is
           warped nearest-neighbour onto the template grid first.
 
-    Output files in ``output_dir``:
+    Output files (MedMCP's file convention), each with a ``.json`` sidecar; the
+    cohort's in ``<workspace>/results/medmcp/neuro-core/`` (a group's result):
         - ``{prefix}_space-MNI152NLin2009cAsym_lesionfreq.nii.gz`` — frequency (0-1).
         - ``{prefix}_space-MNI152NLin2009cAsym_lesioncount.nii.gz`` — counts.
         - ``{prefix}_lesionfreq.png`` — axial slices over the MNI template (nilearn).
-        - ``{mask_stem}_space-MNI152NLin2009cAsym.nii.gz`` — each mask that had to be
-          warped/resampled.
+    and beside each mask that had to be warped/resampled:
+        - ``{mask_stem}_space-MNI152NLin2009cAsym_desc-ants.nii.gz``.
 
     Args:
         lesion_mask_paths: Binary lesion masks, one per subject.
-        output_dir: Directory for the outputs.
+        output_dir: A folder the user asked for; every output goes into it as is, with
+            the names above. Leave empty for the default places above.
         forward_transforms_list: Per-mask native→template transforms, or None when the
             masks are already in template space.
         output_prefix: Filename prefix for the map and figure. Default ``cohort``.
 
     Returns:
-        ``LesionFrequencyResult`` with the map, count map and figure paths.
+        ``LesionFrequencyResult`` with the map, count map, figure, template-space
+        mask and sidecar paths.
 
     Raises:
         FileNotFoundError: If a mask or transform is missing.
@@ -464,7 +515,6 @@ def lesion_frequency_map(
         if gone:
             raise FileNotFoundError(f"Transform file(s) not found: {', '.join(gone)}")
 
-    output_dir.mkdir(parents=True, exist_ok=True)
     template = get_mni152_1mm(skull_stripped=True)
     tmpl_data, tmpl_aff = _load(template)
     tmpl_shape: tuple[int, ...] = tuple(tmpl_data.shape)
@@ -479,7 +529,9 @@ def lesion_frequency_map(
             if is_same_grid(tuple(data.shape), aff, tmpl_shape, tmpl_aff):
                 final_paths.append(p)
                 continue
-        out = output_dir / f"{nii_stem(p)}_space-{_MNI_SPACE}.nii.gz"
+        out = _outputs.derived_path(
+            p, desc=_DESC, space=_MNI_SPACE, ext=".nii.gz", output_dir=output_dir
+        )
         items.append({"input_path": str(p), "out_path": str(out), "transforms": transforms})
         final_paths.append(out)
     if items:
@@ -498,9 +550,12 @@ def lesion_frequency_map(
     masks = [lesion_voxels(_load(p)[0]) for p in final_paths]
     count, freq = frequency(masks)
 
-    freq_path = output_dir / f"{output_prefix}_space-{_MNI_SPACE}_lesionfreq.nii.gz"
-    count_path = output_dir / f"{output_prefix}_space-{_MNI_SPACE}_lesioncount.nii.gz"
-    fig_path = output_dir / f"{output_prefix}_lesionfreq.png"
+    def cohort(what: str, ext: str) -> Path:
+        return _outputs.result_path(STACK, f"{output_prefix}_{what}", ext, output_dir=output_dir)
+
+    freq_path = cohort(f"space-{_MNI_SPACE}_lesionfreq", ".nii.gz")
+    count_path = cohort(f"space-{_MNI_SPACE}_lesioncount", ".nii.gz")
+    fig_path = cohort("lesionfreq", ".png")
     for arr, path in ((freq, freq_path), (count.astype(np.int16), count_path)):
         img = nib.Nifti1Image(arr, tmpl_aff)
         img.header.set_xyzt_units("mm")  # pyright: ignore[reportUnknownMemberType]
@@ -508,6 +563,18 @@ def lesion_frequency_map(
     _plot(freq_path, template, fig_path, len(masks))
 
     n = len(masks)
+    sources = [str(p) for p in lesion_mask_paths]
+    params: dict[str, object] = {"n_masks": n, "space": _MNI_SPACE, "threshold": 0.5}
+    sidecars = [
+        sidecar(path, "lesion_frequency_map", sources, params)
+        for path in (freq_path, count_path, fig_path)
+    ]
+    for item in items:
+        warped = Path(str(item["out_path"]))
+        item_sources = [str(item["input_path"]), *_transform_list(item["transforms"])]
+        sidecars.append(
+            sidecar(warped, "lesion_frequency_map", item_sources, {"space": _MNI_SPACE})
+        )
     result: LesionFrequencyResult = {
         "frequency_map_path": str(freq_path),
         "count_map_path": str(count_path),
@@ -517,6 +584,7 @@ def lesion_frequency_map(
         "voxels_with_any_lesion": int((count > 0).sum()),
         "template_path": str(template),
         "template_space_masks": [str(p) for p in final_paths],
+        "sidecar_paths": sidecars,
         "attribution": (
             "Background: MNI ICBM152 2009c nonlinear asymmetric template (Fonov et al., "
             "NeuroImage 2011), via TemplateFlow. Figure: nilearn (BSD-3)."

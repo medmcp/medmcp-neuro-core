@@ -122,9 +122,44 @@ def test_register_to_template_missing_template_raises(tmp_path: Path) -> None:
 
 
 def test_register_to_template_bids_output_name(tmp_path: Path) -> None:
-    """Registered image is named {stem}_space-MNI152NLin2009cAsym.nii.gz."""
+    """Registered image is named {stem}_space-MNI152NLin2009cAsym_desc-ants.nii.gz."""
     result = _run_register(tmp_path, filename="sub-01_T1w.nii.gz", transform_type="syn")
-    assert result["registered_path"].endswith("sub-01_T1w_space-MNI152NLin2009cAsym.nii.gz")
+    assert result["registered_path"].endswith(
+        "sub-01_T1w_space-MNI152NLin2009cAsym_desc-ants.nii.gz"
+    )
+
+
+def test_register_to_template_names_every_file(tmp_path: Path) -> None:
+    """ANTs' transforms get the convention's names; every file has a sidecar."""
+    out = tmp_path / "out"
+    result = _run_register(tmp_path, transform_type="syn", output_dir=out)
+    space = "MNI152NLin2009cAsym"
+    affine = out / f"sub-01_T1w_to-{space}_desc-ants_xfm.mat"
+    warp = out / f"sub-01_T1w_to-{space}_desc-ants_warp.nii.gz"
+    inverse = out / f"sub-01_T1w_from-{space}_desc-ants_warp.nii.gz"
+    assert result["forward_transforms"] == [str(warp), str(affine)]
+    assert result["inverse_transforms"] == [str(affine), str(inverse)]
+    assert sorted(result["transform_paths"]) == sorted([str(affine), str(warp), str(inverse)])
+    registered = out / f"sub-01_T1w_space-{space}_desc-ants.nii.gz"
+    assert sorted(p.name for p in out.iterdir()) == sorted(
+        p.name
+        for p in (
+            registered,
+            affine,
+            warp,
+            inverse,
+            out / f"sub-01_T1w_space-{space}_desc-ants.json",
+            out / f"sub-01_T1w_to-{space}_desc-ants_xfm.json",
+            out / f"sub-01_T1w_to-{space}_desc-ants_warp.json",
+            out / f"sub-01_T1w_from-{space}_desc-ants_warp.json",
+        )
+    ), "ANTs' scratch folder must be gone"
+    assert len(result["sidecar_paths"]) == 4
+    side = json.loads((out / f"sub-01_T1w_space-{space}_desc-ants.json").read_text())
+    assert side["GeneratedBy"][0]["Tool"] == "register_to_template"
+    assert side["Sources"] == [str(tmp_path / "sub-01_T1w.nii.gz"), str(tmp_path / "MNI152.nii.gz")]
+    assert side["Parameters"]["transform_type"] == "syn"
+    assert result["transform_prefix"] == str(out / f"sub-01_T1w_to-{space}_desc-ants")
 
 
 def test_register_to_template_default_output_dir(tmp_path: Path) -> None:
@@ -178,10 +213,10 @@ def test_register_to_template_syn_forward_transforms(tmp_path: Path) -> None:
     """SyN forward_transforms contains warp then affine."""
     result = _run_register(tmp_path, transform_type="syn")
     fwd = result["forward_transforms"]
-    assert any("1Warp.nii.gz" in t for t in fwd)
-    assert any("0GenericAffine.mat" in t for t in fwd)
-    warp_idx = next(i for i, t in enumerate(fwd) if "1Warp.nii.gz" in t)
-    affine_idx = next(i for i, t in enumerate(fwd) if "0GenericAffine.mat" in t)
+    assert any(t.endswith("_warp.nii.gz") for t in fwd)
+    assert any(t.endswith("_xfm.mat") for t in fwd)
+    warp_idx = next(i for i, t in enumerate(fwd) if t.endswith("_warp.nii.gz"))
+    affine_idx = next(i for i, t in enumerate(fwd) if t.endswith("_xfm.mat"))
     assert warp_idx < affine_idx
 
 
@@ -189,8 +224,8 @@ def test_register_to_template_syn_inverse_transforms(tmp_path: Path) -> None:
     """SyN inverse_transforms contains affine and InverseWarp."""
     result = _run_register(tmp_path, transform_type="syn")
     inv = result["inverse_transforms"]
-    assert any("0GenericAffine.mat" in t for t in inv)
-    assert any("1InverseWarp.nii.gz" in t for t in inv)
+    assert any(t.endswith("_to-MNI152NLin2009cAsym_desc-ants_xfm.mat") for t in inv)
+    assert any(t.endswith("_from-MNI152NLin2009cAsym_desc-ants_warp.nii.gz") for t in inv)
 
 
 def test_register_to_template_syn_inverse_invert_flags(tmp_path: Path) -> None:
@@ -203,7 +238,7 @@ def test_register_to_template_affine_transforms(tmp_path: Path) -> None:
     """Affine: single mat file in forward_transforms; inverse_invert_flags=[True]."""
     result = _run_register(tmp_path, transform_type="affine")
     assert len(result["forward_transforms"]) == 1
-    assert result["forward_transforms"][0].endswith("0GenericAffine.mat")
+    assert result["forward_transforms"][0].endswith("_desc-ants_xfm.mat")
     assert result["inverse_invert_flags"] == [True]
 
 
@@ -237,6 +272,25 @@ def test_register_to_template_custom_template_space_label(tmp_path: Path) -> Non
             inp, transform_type="rigid", skull_stripped=False, template_path=custom_tmpl
         )
     assert "MNIPediatricAsym" in result["registered_path"]
+
+
+def test_register_to_template_templateflow_name_gives_the_space(tmp_path: Path) -> None:
+    """A TemplateFlow file name (tpl-X_..._T1w) is in space X, not 'T1w'."""
+    inp = write_nifti(tmp_path / "T1w.nii.gz")
+    custom_tmpl = write_nifti(tmp_path / "tpl-MNIPediatricAsym_res-01_T1w.nii.gz")
+    with (
+        patch(_CHECK_ANTSPY),
+        patch(_SUBPROCESS_RUN, side_effect=_mock_register),
+    ):
+        result = register_to_template(
+            inp, transform_type="rigid", skull_stripped=False, template_path=custom_tmpl
+        )
+    assert result["registered_path"] == str(
+        tmp_path / "T1w_space-MNIPediatricAsym_desc-ants.nii.gz"
+    )
+    assert result["transform_paths"] == [
+        str(tmp_path / "T1w_to-MNIPediatricAsym_desc-ants_xfm.mat")
+    ]
 
 
 def test_register_to_template_render_has_next_action(tmp_path: Path) -> None:
@@ -298,7 +352,9 @@ def test_register_to_template_nlin6asym_template_name(tmp_path: Path) -> None:
             template_name="MNI152NLin6Asym",
         )
     mock_tmpl.assert_called_once_with(skull_stripped=True, name="MNI152NLin6Asym")
-    assert result["registered_path"].endswith("sub-01_T1w_desc-brain_space-MNI152NLin6Asym.nii.gz")
+    assert result["registered_path"].endswith(
+        "sub-01_T1w_desc-brain_space-MNI152NLin6Asym_desc-ants.nii.gz"
+    )
     assert 'output_space="MNI152NLin6Asym"' in result["_render"]
 
 
@@ -399,13 +455,44 @@ def test_coregister_empty_moving_raises(tmp_path: Path) -> None:
 
 
 def test_coregister_bids_output_name(tmp_path: Path) -> None:
-    """Registered image is named {moving_stem}_space-{fixed_label}.nii.gz."""
+    """Registered image is named {moving_stem}_space-{fixed_label}_desc-ants.nii.gz."""
     result = _run_coregister(
         tmp_path,
         fixed_name="sub-01_T1w.nii.gz",
         moving_names=["sub-01_FLAIR.nii.gz"],
     )
-    assert result["registered_paths"][0].endswith("sub-01_FLAIR_space-T1w.nii.gz")
+    assert result["registered_paths"][0].endswith("sub-01_FLAIR_space-T1w_desc-ants.nii.gz")
+
+
+def test_coregister_fixed_label_of_a_derivative(tmp_path: Path) -> None:
+    """A skull-stripped fixed image is still a T1w: its BIDS suffix, not desc-hdbet."""
+    result = _run_coregister(
+        tmp_path,
+        fixed_name="sub-01_T1w_desc-hdbet.nii.gz",
+        moving_names=["sub-01_FLAIR.nii.gz"],
+    )
+    assert result["registered_paths"][0].endswith("sub-01_FLAIR_space-T1w_desc-ants.nii.gz")
+    assert result["transform_paths"] == [
+        str(tmp_path / "out" / "sub-01_FLAIR_to-T1w_desc-ants_xfm.mat")
+    ]
+
+
+def test_coregister_writes_beside_each_moving_image(tmp_path: Path) -> None:
+    """Without output_dir each aligned image goes beside its own source, not the fixed one."""
+    (tmp_path / "anat").mkdir()
+    (tmp_path / "flair").mkdir()
+    fixed = write_nifti(tmp_path / "anat" / "sub-01_T1w.nii.gz")
+    moving = write_nifti(tmp_path / "flair" / "sub-01_FLAIR.nii.gz")
+    with (
+        patch(_CHECK_ANTSPY),
+        patch(_SUBPROCESS_RUN, side_effect=_mock_register),
+    ):
+        result = coregister(fixed, [moving], transform_type="rigid")
+    assert result["registered_paths"] == [
+        str(tmp_path / "flair" / "sub-01_FLAIR_space-T1w_desc-ants.nii.gz")
+    ]
+    assert (tmp_path / "flair" / "sub-01_FLAIR_to-T1w_desc-ants_xfm.json").is_file()
+    assert sorted(p.name for p in (tmp_path / "anat").iterdir()) == ["sub-01_T1w.nii.gz"]
 
 
 def test_coregister_default_output_dir(tmp_path: Path) -> None:
@@ -494,8 +581,8 @@ def test_coregister_syn_forward_transforms(tmp_path: Path) -> None:
     """SyN coregister captures warp + affine in forward_transforms_list."""
     result = _run_coregister(tmp_path, transform_type="syn")
     fwd = result["forward_transforms_list"][0]
-    assert any("1Warp.nii.gz" in t for t in fwd)
-    assert any("0GenericAffine.mat" in t for t in fwd)
+    assert any(t.endswith("sub-01_FLAIR_to-T1w_desc-ants_warp.nii.gz") for t in fwd)
+    assert any(t.endswith("sub-01_FLAIR_to-T1w_desc-ants_xfm.mat") for t in fwd)
 
 
 def test_coregister_synquick_inverse_invert_flags(tmp_path: Path) -> None:
@@ -509,7 +596,7 @@ def test_coregister_rigid_forward_transforms_list(tmp_path: Path) -> None:
     result = _run_coregister(tmp_path, transform_type="rigid")
     fwd = result["forward_transforms_list"][0]
     assert len(fwd) == 1
-    assert fwd[0].endswith("0GenericAffine.mat")
+    assert fwd[0].endswith("_to-T1w_desc-ants_xfm.mat")
 
 
 def test_coregister_subprocess_receives_result_path(tmp_path: Path) -> None:
@@ -584,13 +671,28 @@ def test_apply_transform_missing_reference_raises(tmp_path: Path) -> None:
 
 
 def test_apply_transform_bids_output_name_from_reference(tmp_path: Path) -> None:
-    """Space label is inferred from the last BIDS entity of reference_path."""
+    """Space label is inferred from the BIDS suffix of reference_path."""
     result = _run_apply(
         tmp_path,
         input_name="sub-01_brainmask.nii.gz",
         ref_name="sub-01_T1w.nii.gz",
     )
-    assert result["output_path"].endswith("sub-01_brainmask_space-T1w.nii.gz")
+    assert result["output_path"].endswith("sub-01_brainmask_space-T1w_desc-ants.nii.gz")
+    side = json.loads(Path(result["sidecar_path"]).read_text())
+    assert side["GeneratedBy"][0]["Tool"] == "apply_transform"
+    assert side["Parameters"]["interpolation"] == "Linear"
+
+
+def test_apply_transform_space_from_a_registered_reference(tmp_path: Path) -> None:
+    """A reference that is itself registered names its space- part."""
+    result = _run_apply(
+        tmp_path,
+        input_name="sub-01_brainmask.nii.gz",
+        ref_name="sub-01_T1w_space-MNI152NLin2009cAsym_desc-ants.nii.gz",
+    )
+    assert result["output_path"] == str(
+        tmp_path / "out" / "sub-01_brainmask_space-MNI152NLin2009cAsym_desc-ants.nii.gz"
+    )
 
 
 def test_apply_transform_default_output_dir(tmp_path: Path) -> None:

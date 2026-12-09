@@ -20,7 +20,8 @@ async def test_run_recon_all_schema() -> None:
     """The tool signature the skill and the core's job runner rely on."""
     tool = next(t for t in await mcp.list_tools() if t.name == "run_recon_all")
     props = tool.inputSchema["properties"]
-    assert set(tool.inputSchema["required"]) == {"t1_path", "output_dir"}
+    assert set(tool.inputSchema["required"]) == {"t1_path"}
+    assert props["output_dir"]["default"] is None
     for name in ("subject_id", "license_path", "threads", "pipeline", "force"):
         assert name in props, name
     assert props["threads"]["default"] == 8

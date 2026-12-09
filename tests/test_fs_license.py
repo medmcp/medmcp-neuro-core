@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from medmcp_neuro_core.tools.freesurfer import _license
 from medmcp_neuro_core.tools.freesurfer._license import (
     REGISTRATION_URL,
     LicenseError,
@@ -39,13 +40,54 @@ def test_missing_licence_explains_what_to_do(workspace: Path) -> None:
     message = str(exc.value)
     assert exc.value.status == "licence_required"
     assert REGISTRATION_URL in message
-    assert str(workspace / ".medmcp" / "licenses" / "freesurfer.txt") in message
+    assert str(workspace / ".medmcp-workspace" / "licenses" / "freesurfer.txt") in message
     _hands_off(message)
 
 
 def test_default_location(licence: Path) -> None:
-    """The default is <workspace>/.medmcp/licenses/freesurfer.txt."""
+    """The default is <workspace>/.medmcp-workspace/licenses/freesurfer.txt."""
     assert find_license() == licence
+
+
+def test_licence_at_the_old_place_is_moved(workspace: Path) -> None:
+    """A licence in <workspace>/.medmcp/licenses/ (before the convention) moves on first use."""
+    old = write_fake_licence(workspace / ".medmcp" / "licenses" / "freesurfer.txt")
+    content = old.read_bytes()
+    new = workspace / ".medmcp-workspace" / "licenses" / "freesurfer.txt"
+    assert find_license() == new
+    assert new.read_bytes() == content
+    assert not old.exists() and not old.parent.exists()
+
+
+def test_old_licence_is_left_when_the_new_place_has_one(licence: Path, workspace: Path) -> None:
+    """Both places hold a licence: the new one is used, the old one left as it is."""
+    old = write_fake_licence(workspace / ".medmcp" / "licenses" / "freesurfer.txt")
+    assert find_license() == licence
+    assert old.is_file()
+
+
+def test_mounted_old_licence_is_used_in_place(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A licence bind-mounted at the old place is neither moved nor copied."""
+    old = write_fake_licence(workspace / ".medmcp" / "licenses" / "freesurfer.txt")
+    monkeypatch.setattr(_license, "_mounts_under", lambda folder, *_: True)  # pyright: ignore[reportUnknownLambdaType,reportUnknownArgumentType]
+    assert find_license() == old
+    assert old.is_file()
+    assert not (workspace / ".medmcp-workspace" / "licenses" / "freesurfer.txt").exists()
+
+
+def test_mounts_under(tmp_path: Path) -> None:
+    """A mount at or below a folder is found in mountinfo (octal escapes undone)."""
+    folder = tmp_path / "ws dir" / ".medmcp"
+    folder.mkdir(parents=True)
+    escaped = str(folder).replace(" ", "\\040")
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_text(
+        f"36 35 0:30 / {escaped}/licenses/freesurfer.txt ro,relatime - ext4 /dev/sda1 rw\n"
+    )
+    assert _license._mounts_under(folder, mountinfo)  # pyright: ignore[reportPrivateUsage]
+    assert not _license._mounts_under(tmp_path / "other", mountinfo)  # pyright: ignore[reportPrivateUsage]
 
 
 def test_explicit_path_inside_workspace(workspace: Path) -> None:

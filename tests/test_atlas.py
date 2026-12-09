@@ -7,6 +7,7 @@ affine-only transforms, so the expected numbers are exact.
 
 import csv
 import importlib.util
+import json
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -237,7 +238,55 @@ def test_lesion_load_tract_mask_in_template_space(tmp_path: Path, atlas_root: Pa
         rows = list(csv.DictReader(fh))
     assert len(rows) == 2
     assert rows[1]["percent_tract_lesioned"] == ""  # undefined, written empty
-    assert Path(res["csv_path"]).name == "sub-01_lesion_atlas-pandora_tractseg_lesionload.csv"
+    # One case's table: in results/medmcp/neuro-core/ under the mask's folders, + sidecar.
+    csv_out = Path(res["csv_path"])
+    assert csv_out == (
+        tmp_path
+        / "results"
+        / "medmcp"
+        / "neuro-core"
+        / "sub-01_lesion_atlas-pandoraTractseg_lesionload.csv"
+    )
+    side = json.loads(csv_out.with_suffix(".json").read_text())
+    assert side["GeneratedBy"][0]["Tool"] == "lesion_load_by_atlas"
+    assert side["Sources"] == [str(mask)]
+    assert res["sidecar_paths"] == [str(csv_out.with_suffix(".json"))]
+    assert res["warped_atlas_path"] is None
+
+
+@needs_ants
+def test_lesion_load_saved_tract_maps_set_folder(tmp_path: Path, atlas_root: Path) -> None:
+    """A tract atlas saved for QC is a set folder beside the mask, with one sidecar."""
+    case = tmp_path / "BraTS" / "p01"
+    case.mkdir(parents=True)
+    mask = _save(case / "sub-01_lesion.nii.gz", _lesion())
+    with patch.object(_atlas, "ATLAS_ROOT", atlas_root):
+        res = lesion_load_by_atlas(
+            mask, "pandora_tractseg", mask_in_template_space=True, save_warped_atlas=True
+        )
+    folder = case / "sub-01_lesion_atlas-pandoraTractseg_desc-ants"
+    assert res["warped_atlas_path"] == str(folder)
+    assert sorted(p.name for p in folder.iterdir()) == ["CST_left.nii.gz", "OTHER.nii.gz"]
+    assert (case / "sub-01_lesion_atlas-pandoraTractseg_desc-ants.json").is_file()
+    results = tmp_path / "results" / "medmcp" / "neuro-core" / "BraTS" / "p01"
+    assert res["csv_path"] == str(results / "sub-01_lesion_atlas-pandoraTractseg_lesionload.csv")
+
+
+@needs_ants
+def test_lesion_load_named_output_dir(tmp_path: Path, atlas_root: Path) -> None:
+    """A folder the user names takes every output, with the convention's names."""
+    mask = _save(tmp_path / "m.nii.gz", _label_lesion())
+    out = tmp_path / "mine"
+    with patch.object(_atlas, "ATLAS_ROOT", atlas_root):
+        res = lesion_load_by_atlas(
+            mask,
+            "schaefer2018_100",
+            mask_in_template_space=True,
+            save_warped_atlas=True,
+            output_dir=out,
+        )
+    assert res["csv_path"] == str(out / "m_atlas-schaefer2018100_lesionload.csv")
+    assert res["warped_atlas_path"] == str(out / "m_atlas-schaefer2018100_desc-ants_dseg.nii.gz")
 
 
 @needs_ants
@@ -294,6 +343,14 @@ def test_lesion_load_labels_and_saved_atlas(tmp_path: Path, atlas_root: Path) ->
     assert res["warped_atlas_path"] is not None
     warped = _data(res["warped_atlas_path"])
     assert set(np.unique(warped).tolist()) == {0, 1, 2}
+    # Beside the mask, with its label table and sidecar.
+    assert res["warped_atlas_path"] == str(
+        tmp_path / "m_atlas-schaefer2018100_desc-ants_dseg.nii.gz"
+    )
+    assert res["label_table_path"] == str(tmp_path / "m_atlas-schaefer2018100_desc-ants_dseg.tsv")
+    table = Path(str(res["label_table_path"])).read_text().splitlines()
+    assert table == ["index\tname", "1\tA", "2\tB", "3\tC"]
+    assert (tmp_path / "m_atlas-schaefer2018100_desc-ants_dseg.json").is_file()
 
 
 @needs_ants
@@ -374,6 +431,25 @@ def test_lesion_frequency_map_template_space(tmp_path: Path) -> None:
     assert res["voxels_with_any_lesion"] == 27 + 1
     assert Path(res["figure_path"]).stat().st_size > 0
     assert res["template_space_masks"] == [str(p) for p in masks]
+    # A named folder is used as is; every file has a sidecar.
+    assert res["frequency_map_path"] == str(
+        out / "cohort_space-MNI152NLin2009cAsym_lesionfreq.nii.gz"
+    )
+    assert res["figure_path"] == str(out / "cohort_lesionfreq.png")
+    assert len(res["sidecar_paths"]) == 3
+    side = json.loads((out / "cohort_lesionfreq.json").read_text())
+    assert side["Sources"] == [str(p) for p in masks]
+
+
+def test_lesion_frequency_map_default_place(tmp_path: Path) -> None:
+    """Without output_dir: a group's result, straight into results/medmcp/neuro-core/."""
+    tmpl = _save(tmp_path / "tmpl.nii.gz", np.ones(_SHAPE, np.float32))
+    masks = [_save(tmp_path / f"sub-{i}_lesion.nii.gz", _lesion()) for i in range(2)]
+    with patch("medmcp_neuro_core.tools.atlas.get_mni152_1mm", return_value=tmpl):
+        res = lesion_frequency_map(masks, output_prefix="ms")
+    results = tmp_path / "results" / "medmcp" / "neuro-core"
+    assert res["count_map_path"] == str(results / "ms_space-MNI152NLin2009cAsym_lesioncount.nii.gz")
+    assert (results / "ms_space-MNI152NLin2009cAsym_lesioncount.json").is_file()
 
 
 @needs_ants
@@ -388,7 +464,16 @@ def test_lesion_frequency_map_resamples_other_grid(tmp_path: Path) -> None:
     with patch("medmcp_neuro_core.tools.atlas.get_mni152_1mm", return_value=tmpl):
         res = lesion_frequency_map([coarse], tmp_path / "out")
     assert res["voxels_with_any_lesion"] == 8
-    assert res["template_space_masks"][0].endswith("coarse_space-MNI152NLin2009cAsym.nii.gz")
+    assert res["template_space_masks"][0] == str(
+        tmp_path / "out" / "coarse_space-MNI152NLin2009cAsym_desc-ants.nii.gz"
+    )
+    assert (tmp_path / "out" / "coarse_space-MNI152NLin2009cAsym_desc-ants.json").is_file()
+    # Without a named folder the resampled mask goes beside its source.
+    with patch("medmcp_neuro_core.tools.atlas.get_mni152_1mm", return_value=tmpl):
+        res = lesion_frequency_map([coarse])
+    assert res["template_space_masks"][0] == str(
+        tmp_path / "coarse_space-MNI152NLin2009cAsym_desc-ants.nii.gz"
+    )
 
 
 def test_lesion_frequency_map_validation(tmp_path: Path) -> None:

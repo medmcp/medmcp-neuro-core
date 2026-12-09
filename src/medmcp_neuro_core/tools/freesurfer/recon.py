@@ -26,6 +26,8 @@ import time
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict
 
+from medmcp_neuro_core import _outputs
+from medmcp_neuro_core.tools._neuro import STACK
 from medmcp_neuro_core.tools.freesurfer import _jobs
 from medmcp_neuro_core.tools.freesurfer._inputs import (
     check_subject_id,
@@ -86,6 +88,23 @@ SLOT_REFUSAL_HINT = (
     "this stack's runs), then make the same call again. " + HANDS_OFF
 )
 WAITING = "waiting_for_job_slot"
+#: The subjects folder recon-all writes into when the user named none, inside the
+#: T1's case folder in the results (see default_subjects_dir).
+SUBJECTS_FOLDER = "freesurfer"
+
+
+def default_subjects_dir(t1: Path, workspace: Path | None) -> Path:
+    """``<workspace>/results/medmcp/neuro-core/<the T1's folders>/freesurfer``.
+
+    A FreeSurfer subjects folder keeps FreeSurfer's own layout (an exception to
+    MedMCP's file convention); only where it lies follows the convention: under the
+    T1's folders in the results, so two cases whose T1s share a file name (and so a
+    default subject name) never collide. Not beside the T1: FreeSurfer adds its own
+    entries to a subjects folder (``fsaverage``), which a data folder must not get.
+    """
+    return (
+        _outputs.results_root(workspace) / STACK / _outputs.case_folder(t1, workspace)
+    ) / SUBJECTS_FOLDER
 
 
 def slot_busy_note(holder: JsonDict, what: str) -> str:
@@ -115,7 +134,7 @@ def available_threads() -> int:
 
 def prepare_recon_all(
     t1_path: str,
-    output_dir: str,
+    output_dir: str | None = None,
     subject_id: str | None = None,
     license_path: str | None = None,
     threads: int = 8,
@@ -143,7 +162,11 @@ def prepare_recon_all(
         )
     ws = workspace_root()
     t1 = resolve_inside(t1_path, "t1_path", ws)
-    subjects_dir = resolve_inside(output_dir, "output_dir", ws)
+    subjects_dir = (
+        resolve_inside(output_dir, "output_dir", ws)
+        if output_dir is not None and str(output_dir).strip()
+        else default_subjects_dir(t1, ws)
+    )
     if subjects_dir.exists() and not subjects_dir.is_dir():
         raise ValueError(f"output_dir {subjects_dir} exists and is not a folder")
     sid = check_subject_id(subject_id.strip() if subject_id else default_subject_id(t1))
@@ -337,7 +360,7 @@ def watch_startup(request: JsonDict, proc: subprocess.Popen[bytes]) -> JsonDict:
 
 def run_recon_all(
     t1_path: str,
-    output_dir: str,
+    output_dir: str | None = None,
     subject_id: str | None = None,
     license_path: str | None = None,
     threads: int = 8,
@@ -349,11 +372,13 @@ def run_recon_all(
     Runs ``recon-all -all -no-v8 -parallel -openmp <threads>``: cortical surfaces,
     cortical thickness and parcellations, and the subcortical segmentation. Takes
     about an hour; returns at once with a ``job_id`` for recon_all_status. Results
-    go to ``<output_dir>/<subject_id>/`` (a FreeSurfer subject folder); read them
-    with freesurfer_stats when the run is done.
+    go to ``<output_dir>/<subject_id>/`` (a FreeSurfer subject folder, in FreeSurfer's
+    own layout); without output_dir the subjects folder is
+    ``<workspace>/results/medmcp/neuro-core/<the T1's folders>/freesurfer/``. Read
+    them with freesurfer_stats when the run is done.
 
     Needs the user's FreeSurfer licence file (free registration), by default at
-    ``<workspace>/.medmcp/licenses/freesurfer.txt``. The tool checks it (exists,
+    ``<workspace>/.medmcp-workspace/licenses/freesurfer.txt``. The tool checks it (exists,
     readable, shaped like a licence); when it cannot be used nothing is started and
     ``status`` is ``licence_required`` or ``licence_invalid`` with what to do. Pass
     the licence path as it is: never copy, move, chmod, open or print the file.
@@ -368,8 +393,9 @@ def run_recon_all(
     Args:
         t1_path: The T1-weighted scan, a 3D NIfTI (.nii/.nii.gz) or .mgz file in
             the workspace (absolute path). About 1 mm isotropic is best.
-        output_dir: The FreeSurfer subjects folder in the workspace (absolute path);
-            created if missing.
+        output_dir: A FreeSurfer subjects folder the user asked for, in the workspace
+            (absolute path); used as given, created if missing. Leave empty for
+            ``results/medmcp/neuro-core/<the T1's folders>/freesurfer/``.
         subject_id: Name of the subject folder to create. Default: from the T1 file
             name. Must not exist yet.
         license_path: The FreeSurfer licence file, if not at the default location.
@@ -579,7 +605,8 @@ def recon_all_status(job_or_subject: str | None = None) -> JsonDict:
     reg = _jobs.registry(ws if ws is not None else base)
     states = _jobs.all_states(reg)
     for s in states:
-        s.setdefault("job_dir", str(reg / str(s.get("job_id", ""))))
+        # Where the record is now (it may have been moved from an older registry).
+        s["job_dir"] = str(reg / str(s.get("job_id", "")))
 
     if not key:
         runs = [

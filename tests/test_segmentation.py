@@ -1,5 +1,6 @@
 """Tests for the FastSurfer-backed segment_brain tool."""
 
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -101,6 +102,9 @@ def test_output_written_to_output_dir(tmp_path: Path) -> None:
         result = segment_brain(inp, output_dir=out_dir, device="cpu")
     assert Path(str(result["seg_path"])).parent == out_dir
     assert out_dir.exists()
+    # A named folder takes every output as is, with the convention's names.
+    assert result["volumes_path"] == str(out_dir / "sub-01_T1w_desc-fastsurfer_volumes.csv")
+    assert result["labels_path"] == str(out_dir / "sub-01_T1w_desc-fastsurfer_dseg.tsv")
 
 
 # --- subprocess arguments ---
@@ -185,34 +189,54 @@ def test_return_keys(tmp_path: Path) -> None:
 
 
 def test_seg_path_naming(tmp_path: Path) -> None:
-    """seg_path uses the _dseg.mgz suffix (MGZ renders natively in the viewer)."""
+    """seg_path is <stem>_desc-fastsurfer_dseg.mgz (MGZ renders natively in the viewer)."""
     result, _ = _run_with_mock(tmp_path, filename="sub-01_T1w.nii.gz")
-    assert str(result["seg_path"]).endswith("sub-01_T1w_dseg.mgz")
+    assert result["seg_path"] == str(tmp_path / "sub-01_T1w_desc-fastsurfer_dseg.mgz")
 
 
 def test_volumes_path_naming(tmp_path: Path) -> None:
-    """volumes_path uses the _volumes.csv suffix."""
+    """The volume table is one case's result: results/medmcp/neuro-core/<its folders>/."""
+    (tmp_path / "IXI").mkdir()
+    result, _ = _run_with_mock(tmp_path / "IXI", filename="sub-01_T1w.nii.gz")
+    assert result["volumes_path"] == str(
+        tmp_path
+        / "results"
+        / "medmcp"
+        / "neuro-core"
+        / "IXI"
+        / "sub-01_T1w_desc-fastsurfer_volumes.csv"
+    )
+
+
+def test_sidecars(tmp_path: Path) -> None:
+    """The label map (with its table) and the volume table each have a sidecar."""
     result, _ = _run_with_mock(tmp_path, filename="sub-01_T1w.nii.gz")
-    assert str(result["volumes_path"]).endswith("sub-01_T1w_volumes.csv")
+    seg_side = tmp_path / "sub-01_T1w_desc-fastsurfer_dseg.json"
+    vol_side = Path(str(result["volumes_path"])).with_suffix(".json")
+    assert result["sidecar_paths"] == [str(seg_side), str(vol_side)]
+    side = json.loads(seg_side.read_text())
+    assert side["GeneratedBy"][0]["Tool"] == "segment_brain"
+    assert side["Sources"] == [str(tmp_path / "sub-01_T1w.nii.gz")]
+    assert side["Parameters"]["device"] == "cpu"
 
 
-def test_labels_csv_names_the_label_ids(tmp_path: Path) -> None:
-    """<stem>_labels.csv maps each SegId to its StructName (label,structure), CC rows excluded."""
+def test_label_table_names_the_label_ids(tmp_path: Path) -> None:
+    """<seg>.tsv maps each SegId to its StructName (index, name), CC rows excluded."""
     result, _ = _run_with_mock(tmp_path, filename="sub-01_T1w.nii.gz")
     labels_path = Path(str(result["labels_path"]))
-    assert labels_path.name == "sub-01_T1w_labels.csv"
-    assert labels_path.parent == Path(str(result["seg_path"])).parent
+    assert labels_path == tmp_path / "sub-01_T1w_desc-fastsurfer_dseg.tsv"
     lines = labels_path.read_text().splitlines()
-    assert lines[0] == "label,structure"
-    assert "10,Left-Thalamus" in lines
-    assert "49,Right-Thalamus" in lines
-    assert not any(line.startswith("251,") for line in lines)
+    assert lines[0] == "index\tname"
+    assert "10\tLeft-Thalamus" in lines
+    assert "49\tRight-Thalamus" in lines
+    assert not any(line.startswith("251\t") for line in lines)
+    assert not (tmp_path / "sub-01_T1w_labels.csv").exists()
     # Same structures, same order, as the volumes CSV (minus its BrainSegVol row).
     volume_rows = Path(str(result["volumes_path"])).read_text().splitlines()[1:]
     volume_structures = [
         row.split(",")[0] for row in volume_rows if not row.startswith("BrainSegVol")
     ]
-    assert [line.split(",")[1] for line in lines[1:]] == volume_structures
+    assert [line.split("\t")[1] for line in lines[1:]] == volume_structures
 
 
 def test_render_contains_next_action(tmp_path: Path) -> None:

@@ -1,6 +1,7 @@
 """freesurfer_stats: FreeSurfer's numbers, verbatim, as CSV; and the QC image."""
 
 import csv
+import json
 from pathlib import Path
 from typing import Any
 
@@ -60,7 +61,35 @@ def test_freesurfer_stats_csvs(workspace: Path) -> None:
     measures = _rows(result["measures_csv"])
     sources = {(m["source"], m["measure"]) for m in measures}
     assert ("aseg", "eTIV") in sources and ("rh.aparc", "MeanThickness") in sources
-    assert Path(result["volumes_csv"]).parent == subject / "medmcp_stats"
+    # One case's results: under the subject folder's folders in results/, + sidecars.
+    results = workspace / "results" / "medmcp" / "neuro-core" / "subjects"
+    assert result["volumes_csv"] == str(results / "synth01_aseg_volumes.csv")
+    assert result["parcels_csv"] == str(results / "synth01_aparc_cortical.csv")
+    assert result["measures_csv"] == str(results / "synth01_global_measures.csv")
+    assert sorted(result["sidecar_paths"]) == sorted(
+        str(results / f"synth01_{w}.json")
+        for w in ("aseg_volumes", "aparc_cortical", "global_measures")
+    )
+    side = json.loads((results / "synth01_aseg_volumes.json").read_text())
+    assert side["Sources"] == [str(subject / "stats" / "aseg.stats")]
+    assert side["GeneratedBy"][0]["Name"] == "medmcp-neuro-core"
+    assert not (subject / "medmcp_stats").exists()
+
+
+def test_subject_already_in_the_results(workspace: Path) -> None:
+    """A subject in the default subjects folder gets its tables beside it, not nested."""
+    subjects = workspace / "results" / "medmcp" / "neuro-core" / "IXI" / "freesurfer"
+    subject = write_stats(subjects / "T1w")
+    result = freesurfer_stats(str(subject), qc_snapshot=False)
+    assert result["volumes_csv"] == str(subjects / "T1w_aseg_volumes.csv")
+
+
+def test_named_output_dir(workspace: Path) -> None:
+    """A folder the user names is used as is, with the convention's names."""
+    subject = write_stats(workspace / "subjects" / "synth01")
+    result = freesurfer_stats(str(subject), output_dir=str(workspace / "mine"), qc_snapshot=False)
+    assert result["volumes_csv"] == str(workspace / "mine" / "synth01_aseg_volumes.csv")
+    assert (workspace / "mine" / "synth01_aseg_volumes.json").is_file()
 
 
 def test_unfinished_subject(workspace: Path) -> None:
@@ -94,6 +123,8 @@ def test_qc_snapshot(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert result["qc_png"] is not None
     png = Path(result["qc_png"])
     assert png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    assert png.name == "synth01_qc_aparc_aseg.png"
+    assert str(png.with_suffix(".json")) in result["sidecar_paths"]
     assert result["notes"] == []
 
 

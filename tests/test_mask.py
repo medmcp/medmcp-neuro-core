@@ -1,5 +1,6 @@
 """Tests for select_mask_of_interest (label and lesion-of-interest selection)."""
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,17 @@ def test_select_single_label_preserves_id(tmp_path: Path) -> None:
 
     out_path = Path(res["selected_mask_path"])
     assert out_path.is_file()
-    assert out_path.name == "sub-01_tumor-dseg_label-2_dseg.nii.gz"
+    # Beside the label map, with its label table and sidecar (MedMCP's file convention).
+    assert out_path == tmp_path / "sub-01_tumor-dseg_label-2_desc-select_dseg.nii.gz"
+    assert res["label_table_paths"] == [
+        str(tmp_path / "sub-01_tumor-dseg_label-2_desc-select_dseg.tsv")
+    ]
+    assert res["sidecar_paths"] == [
+        str(tmp_path / "sub-01_tumor-dseg_label-2_desc-select_dseg.json")
+    ]
+    side = json.loads(Path(res["sidecar_paths"][0]).read_text())
+    assert side["Sources"] == [str(label_path)]
+    assert side["Parameters"] == {"label_ids": [2]}
 
     saved, _, _ = nifti_load(out_path)
     assert np.unique(saved).tolist() == [0, 2]
@@ -59,6 +70,23 @@ def test_select_multiple_fastsurfer_labels_preserves_all_ids(tmp_path: Path) -> 
     assert int((saved == 17).sum()) == 2
     assert int((saved == 53).sum()) == 4
     assert np.all(saved[2:4, 2:4, 2:4] == 0)
+    # An .mgz source still gives a NIfTI, named after the whole source stem.
+    assert res["selected_mask_path"] == str(
+        tmp_path / "sub-01_dseg_label-17and53_desc-select_dseg.nii.gz"
+    )
+
+
+def test_selection_keeps_the_source_label_names(tmp_path: Path) -> None:
+    """The selection's _dseg.tsv names its labels as the source's _dseg.tsv does."""
+    arr = np.zeros((4, 4, 4), dtype=np.int16)
+    arr[0, 0, 0], arr[1, 1, 1] = 17, 53
+    label_path = nifti_save(arr, _AFFINE_2MM, tmp_path / "T1w_desc-fastsurfer_dseg.nii.gz")
+    (tmp_path / "T1w_desc-fastsurfer_dseg.tsv").write_text(
+        "index\tname\n17\tLeft-Hippocampus\n53\tRight-Hippocampus\n"
+    )
+    res = select_mask_of_interest(label_path, label_ids=[53, 99])
+    table = Path(res["label_table_paths"][0]).read_text().splitlines()
+    assert table == ["index\tname", "53\tRight-Hippocampus", "99\tlabel 99"]
 
 
 def test_isolate_lesions_with_overlay_label_path(tmp_path: Path) -> None:
@@ -96,8 +124,11 @@ def test_isolate_lesions_with_overlay_label_path(tmp_path: Path) -> None:
     sel_path = Path(res["selected_mask_path"])
     assert res["overlaid_mask_path"] is not None
     overlay_out_path = Path(res["overlaid_mask_path"])
-    assert sel_path.parent == out_dir
-    assert overlay_out_path.parent == out_dir
+    assert sel_path == out_dir / "sub-01_lesion-map_label-1and3_desc-select_dseg.nii.gz"
+    assert overlay_out_path == (
+        out_dir / "sub-01_lesion-map_label-1and3_desc-selectoverlay_dseg.nii.gz"
+    )
+    assert len(res["sidecar_paths"]) == 2 and len(res["label_table_paths"]) == 2
     assert sel_path.is_file()
     assert overlay_out_path.is_file()
 
@@ -173,7 +204,7 @@ def test_long_selections_get_distinct_names(tmp_path: Path) -> None:
 
     assert a["selected_mask_path"] != b["selected_mask_path"]
     assert a["selected_mask_path"] == a_again["selected_mask_path"]
-    assert "plus-4" in Path(a["selected_mask_path"]).name
+    assert "label-1and2plus4h" in Path(a["selected_mask_path"]).name
 
 
 def test_invalid_label_ids_raises(tmp_path: Path) -> None:

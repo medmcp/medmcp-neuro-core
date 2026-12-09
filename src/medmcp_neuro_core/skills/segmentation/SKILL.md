@@ -23,7 +23,7 @@ Decide before starting: two of the three run in the background for a while and n
 |---|---|---|---|
 | Volumes of subcortical structures or DKT cortical parcels, a label map | `segment_brain(...)` (FastSurfer segmentation) | about 1 min on a GPU | none |
 | Cortical **thickness**, surface area, surfaces, eTIV, quickly | `segment_brain(..., surfaces=True)` (FastSurfer segmentation + its surface pipeline, recon-surf) | segmentation now, then about **15-30 min** CPU in the background | FreeSurfer licence |
-| The **reference FreeSurfer pipeline** (to match published FreeSurfer studies, or the user asks for FreeSurfer / recon-all) | `run_recon_all(t1_path, output_dir)` | about **1 h** per scan (8 threads), background | FreeSurfer licence |
+| The **reference FreeSurfer pipeline** (to match published FreeSurfer studies, or the user asks for FreeSurfer / recon-all) | `run_recon_all(t1_path)` | about **1 h** per scan (8 threads), background | FreeSurfer licence |
 
 - Default to the plain segmentation for volumes. Offer the surface options only when
   the user needs thickness, area, surfaces or eTIV, or asks for FreeSurfer.
@@ -33,7 +33,9 @@ Decide before starting: two of the three run in the background for a while and n
 - **The licence** (both surface options): FreeSurfer's programs need the user's own
   licence file. It is free: register at
   https://surfer.nmr.mgh.harvard.edu/registration.html and save the emailed
-  `license.txt` in the workspace as `.medmcp/licenses/freesurfer.txt` (or pass
+  `license.txt` in the workspace as `.medmcp-workspace/licenses/freesurfer.txt` (a
+  licence at the older place `.medmcp/licenses/freesurfer.txt` is moved there by the
+  tools on first use; or pass
   `license_path` to a file inside the workspace). The tools check the file once per
   call (exists, readable, shaped like a licence). Without a usable one,
   `run_recon_all` starts nothing and `segment_brain(surfaces=True)` still segments;
@@ -52,14 +54,20 @@ Decide before starting: two of the three run in the background for a while and n
   `done`, `freesurfer_stats(subject_dir)` gives per-hemisphere mean thickness and
   white-surface area, eTIV and the subcortical volumes, writes CSVs (volumes;
   thickness/area/volume per region; global measures) and a QC image. For a FastSurfer
-  run the subject folder is `surfaces.subject_dir` (`<output_dir>/fastsurfer/<scan>`).
+  run the subject folder is `surfaces.subject_dir`.
+- **Where things go** (MedMCP's file convention): the label map lies beside the T1;
+  tables go to `results/medmcp/neuro-core/<the T1's folders>/`. FreeSurfer and
+  FastSurfer subject folders keep FreeSurfer's own layout and lie, unless the user
+  names a folder, under the same results folder: `.../freesurfer/<subject_id>/`
+  (recon-all) and `.../fastsurfer/<scan>/` (FastSurfer surfaces). A folder the user
+  names (`output_dir`) is used as given. Always pass on the paths the result gives.
 - **Busy job slot is not a licence problem.** MedMCP runs one background job at a time
   by default and does not queue. When this stack's own run already holds the slot, the
   result says `waiting_for_job_slot` (`surfaces.status` for `segment_brain`, where the
   segmentation is still done) with `running_job` and the `retry_call` to make later.
   If instead the call fails with *MedMCP did not start the background job: … already
   running*, the slot is busy too (maybe a job of another stack); for
-  `segment_brain` the segmentation files are already in `output_dir`. In both cases:
+  `segment_brain` the segmentation files are already written. In both cases:
   tell the user a background job is running, offer `recon_all_status`, and make the
   same call again once it is done. Do not touch the licence, do not change other
   arguments, do not retry in a loop.
@@ -112,10 +120,12 @@ lowercased/spaced guess like `left thalamus` will not be found. Call
   volume, **not** eTIV/ICV — true eTIV needs a Talairach registration that requires a
   FreeSurfer license, which this license-free seg-only pipeline deliberately avoids;
   `BrainSegVol` is the license-free equivalent for head-size normalisation.
-- **Output is a FreeSurfer `.mgz` label map** (`*_dseg.mgz`) with `*_labels.csv`
-  beside it (`label,structure`) — the workspace viewer renders MGZ natively, names the
-  legend from that CSV, and you can overlay it on the input by dragging it onto the
-  image. To warp it into template space, use `apply_transform` with
+- **Output is a FreeSurfer `.mgz` label map** (`<stem>_desc-fastsurfer_dseg.mgz`)
+  beside the input, with `<stem>_desc-fastsurfer_dseg.tsv` (`index`, `name`) and a
+  `.json` sidecar beside it — the workspace viewer renders MGZ natively, names the
+  legend from that table, and you can overlay it on the input by dragging it onto the
+  image. The volume CSV (`<stem>_desc-fastsurfer_volumes.csv`) is in
+  `results/medmcp/neuro-core/<the input's folders>/`. To warp it into template space, use `apply_transform` with
   `interpolation="NearestNeighbor"` (it's an integer label map).
 - **Runtime** — segmentation is substantially faster on GPU than on CPU. The
   result reports which `device` was used.

@@ -8,8 +8,10 @@ MCP server. It records its life in ``<registry>/<job_id>/``:
   code, error, a heartbeat refreshed every few seconds, and the request it ran.
 - ``job.log`` -- recon-all's console output.
 
-``<registry>`` is ``<workspace>/.medmcp/freesurfer/jobs`` (or, when no workspace
-can be determined, ``<output_dir>/.medmcp-freesurfer/jobs``). FreeSurfer's own
+``<registry>`` is ``<workspace>/.medmcp-workspace/jobs/freesurfer`` (workspace
+state, MedMCP's file convention; records of older versions in
+``<workspace>/.medmcp/freesurfer/jobs`` are moved there on first use), or, when no
+workspace can be determined, ``<output_dir>/.medmcp-freesurfer/jobs``. FreeSurfer's own
 files in the subject folder -- ``scripts/recon-all-status.log``,
 ``scripts/recon-all.done`` / ``recon-all.error`` -- are the other source of truth;
 the status tool reads both, never in-process state, so it works from any container
@@ -26,11 +28,14 @@ import time
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from medmcp_neuro_core import _outputs
 from medmcp_neuro_core.tools.freesurfer._workspace import workspace_root
 
 JsonDict = dict[str, Any]
 
 STATE_FILE = "state.json"
+# The registry below <workspace>/.medmcp-workspace/.
+REGISTRY_PARTS = ("jobs", "freesurfer")
 LOG_FILE = "job.log"
 
 # The job refreshes its heartbeat this often. Seen from another container, a
@@ -108,7 +113,12 @@ def registry(output_dir: Path) -> Path:
     """Folder holding every job record (see the module docstring)."""
     ws = workspace_root()
     if ws is not None:
-        return ws / ".medmcp" / "freesurfer" / "jobs"
+        return _outputs.state_dir(
+            *REGISTRY_PARTS,
+            legacy=[_outputs.legacy_state("freesurfer", "jobs")],
+            workspace=ws,
+            create=False,
+        )
     return output_dir / ".medmcp-freesurfer" / "jobs"
 
 

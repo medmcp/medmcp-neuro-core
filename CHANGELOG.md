@@ -7,6 +7,31 @@ Notable, user-visible changes to medmcp-neuro-core. Format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Outputs follow MedMCP's file convention (`_outputs.py` from medmcp-template): images derived from an image lie beside it as `<stem>[_space-X]…_desc-<method>[_<suffix>]`, tables, figures and logs go to `<workspace>/results/medmcp/neuro-core/` (one case's under its source's folders), and every output gets a `.json` sidecar. An `output_dir` or file name you give is used as given. Results now return every path they wrote (`sidecar_path(s)`, `transform_paths`, `label_table_path(s)`).
+- Label maps get a `<name>_dseg.tsv` (`index`, `name`) instead of `<stem>_labels.csv`.
+- `run_recon_all` and `lesion_frequency_map`: `output_dir` is optional.
+- Workspace state moved to `<workspace>/.medmcp-workspace/`; the old places are moved on first use (a bind-mounted licence is used where it is).
+
+| Tool | Before | After |
+|---|---|---|
+| `skull_strip` | `<stem>_skullstripped.nii.gz` | `<stem>_desc-hdbet.nii.gz` |
+| `register_to_template`, `coregister` | `<stem>_space-<S>.nii.gz`, `<stem>_to_<S>_0GenericAffine.mat`, `_1Warp.nii.gz`, `_1InverseWarp.nii.gz` | `<stem>_space-<S>_desc-ants.nii.gz`, `<stem>_to-<S>_desc-ants_xfm.mat`, `<stem>_to-<S>_desc-ants_warp.nii.gz`, `<stem>_from-<S>_desc-ants_warp.nii.gz` |
+| `coregister` (default place) | the fixed image's folder | beside each moving image; `<S>` is the fixed image's BIDS suffix, also for a derivative (`T1w_desc-hdbet` → `T1w`) |
+| `apply_transform` | `<stem>_space-<S>.nii.gz` | `<stem>_space-<S>_desc-ants.nii.gz` (`<S>` from the reference's `space-` part when it has one) |
+| `segment_brain` | `<stem>_dseg.mgz`, `<stem>_labels.csv`, `<stem>_volumes.csv` beside the input | `<stem>_desc-fastsurfer_dseg.mgz` + `.tsv` beside the input; `results/medmcp/neuro-core/<folders>/<stem>_desc-fastsurfer_volumes.csv` |
+| `segment_brain(surfaces=True)` | `<input folder>/fastsurfer/<scan>/` | `results/medmcp/neuro-core/<folders>/fastsurfer/<scan>/` (with `output_dir`: unchanged) |
+| `run_recon_all` | `output_dir` required | default `results/medmcp/neuro-core/<folders>/freesurfer/` |
+| `freesurfer_stats` | `<subject>/medmcp_stats/aseg_volumes.csv`, … | `results/medmcp/neuro-core/<folders>/<subject>_aseg_volumes.csv`, `_aparc_cortical.csv`, `_global_measures.csv`, `_qc_aparc_aseg.png` |
+| `select_mask_of_interest` | `<stem>_label-17-53_dseg.nii.gz`, `<stem>_label-…_overlay_dseg.nii.gz` | `<stem>_label-17and53_desc-select_dseg.nii.gz`, `<stem>_label-…_desc-selectoverlay_dseg.nii.gz` (+ `.tsv`) |
+| `super_resolve` | `<stem>_eclare.nii.gz`, `<stem>_smore.nii.gz` | `<stem>_desc-eclare.nii.gz`, `<stem>_desc-smore.nii.gz` |
+| `average_repeats` | `sub-01_ses-1_desc-average_T1w.nii.gz` / `<stem>_average.nii.gz`, PNG/log/QC beside it, `<stem>_from-<scan>.lta/.mat` | `<stem>_desc-average.nii.gz` beside the first scan; `results/medmcp/neuro-core/<folders>/<stem>_desc-average_snapshot.png`, `_log.json`, `_qc.csv`; `<scan>_to-average_desc-robusttemplate_xfm.lta` / `_desc-ants_xfm.mat` beside each scan |
+| `lesion_load_by_atlas` | `<stem>_atlas-<atlas>_lesionload.csv`, `_dseg.nii.gz`, `_probseg/` beside the mask | `results/medmcp/neuro-core/<folders>/<stem>_atlas-<atlasName>_lesionload.csv`; `<stem>_atlas-<atlasName>_desc-ants_dseg.nii.gz` (+ `.tsv`) or `<stem>_atlas-<atlasName>_desc-ants/` beside the mask |
+| `lesion_frequency_map` | all in `output_dir`; warped masks `<mask>_space-<S>.nii.gz` | cohort maps and figure in `results/medmcp/neuro-core/`; `<mask>_space-<S>_desc-ants.nii.gz` beside each mask |
+| FreeSurfer licence | `.medmcp/licenses/freesurfer.txt` | `.medmcp-workspace/licenses/freesurfer.txt` |
+| Job records | `.medmcp/freesurfer/jobs/` | `.medmcp-workspace/jobs/freesurfer/` |
+
 ## [0.2.0] - 2026-11-30
 
 ### Added

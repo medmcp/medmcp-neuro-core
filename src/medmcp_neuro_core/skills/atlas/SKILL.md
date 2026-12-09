@@ -54,7 +54,10 @@ maps agreeing is more reassuring than one.
 4. **Report** per the `_render` rules: CST rows first if asked, then the overlapping
    tracts/regions, the method line, and the attribution string verbatim.
 5. Offer `save_warped_atlas=True` so the user can check the warped atlas over the
-   scan — a misregistration shows up immediately.
+   scan — a misregistration shows up immediately. It lies beside the mask
+   (`<mask>_atlas-<atlas>_desc-ants_dseg.nii.gz` with its `.tsv`, or a folder of
+   tract maps `<mask>_atlas-<atlas>_desc-ants/`); the table goes to
+   `results/medmcp/neuro-core/<the mask's folders>/`. Give the paths from the result.
 
 ## Steps — cohort heatmap
 
@@ -63,7 +66,10 @@ maps agreeing is more reassuring than one.
    `forward_transforms_list` = one `forward_transforms` per mask, same order (for a
    FLAIR mask: `reg.forward_transforms + coreg.forward_transforms_list[0]` — template
    warp first, coregistration second).
-2. Call `lesion_frequency_map`. Show the figure; give the NIfTI path.
+2. Call `lesion_frequency_map`. Show the figure; give the NIfTI path. The cohort's
+   maps and figure go to `results/medmcp/neuro-core/` (or an `output_dir` the user
+   names); a mask that had to be resampled is written beside it as
+   `<mask>_space-MNI152NLin2009cAsym_desc-ants.nii.gz`.
 
 ## How to word results
 
