@@ -288,6 +288,10 @@ def test_fastsurfer_batch_runs_records_and_resumes(workspace: Path, fakes: Path)
     one = brain_batch_status(status["jobs"][0]["job_id"])
     assert one["done"] == 2 and one["failed"] == 1
     assert one["failed_cases"][0]["case_id"] == "sub-02_ses-1"
+    # FastSurfer gives no intracranial volume: the result says so and points to sbTIV.
+    note = str(one["head_size_note"])
+    assert "no intracranial volume" in note and "NOT a head-size normaliser" in note
+    assert "sbTIV" in note and "head_size_note" in str(one["_render"])
 
     # Again with the same arguments: the done scans are skipped, the failed one retried.
     again = prepare_brain_batch(**args)  # pyright: ignore[reportArgumentType]
@@ -308,6 +312,8 @@ def test_samseg_batch_gives_sbtiv(workspace: Path, fakes: Path) -> None:
     assert row["status"] == "done", row["error"]
     assert row["sbtiv_mm3"] == "1500000.0" and row["Left-Hippocampus"] == "4100.25"
     assert Path(row["seg_nifti"]).is_file() and row["qc_image"] == row["image"]
+    (job,) = brain_batch_status()["jobs"]
+    assert brain_batch_status(str(job["job_id"]))["head_size_note"] is None  # SAMSEG: sbTIV
     # Another method into the same folder is refused.
     with pytest.raises(ValueError, match="another method"):
         prepare_brain_batch(str(out), str(manifest), method="fastsurfer")

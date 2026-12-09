@@ -208,7 +208,10 @@ Decide before starting: all but the first run in the background, and some need a
   **eTIV** (`freesurfer_stats`) is the classic FreeSurfer estimate (licence, background
   run). FastSurfer's plain segmentation has **no ICV**: its `BrainSegVol` is brain
   volume, which shrinks with atrophy, so normalising an atrophy measure by it hides
-  part of the atrophy. Use `BrainSegVol` only when the user accepts that.
+  part of the atrophy: it is **not** a head-size normaliser. `segment_brain` and
+  `segment_brain_batch(method="fastsurfer")` results say so in `head_size_note`; pass
+  it on whenever their volumes are compared across people or normalised, and offer
+  sbTIV (`run_samseg` / `run_samseg_long`, then `samseg_stats`) instead.
 - Normalise by an ICV from the same pipeline as the volumes where possible, and say
   which ICV was used. sbTIV and eTIV differ by a few percent for the same head; never
   mix them within one comparison.

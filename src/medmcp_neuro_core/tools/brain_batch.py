@@ -612,6 +612,13 @@ def write_summary(request: JsonDict) -> Path:
 # ── the tools ──────────────────────────────────────────────────────────────────
 
 
+def _head_size_note(method: object) -> str | None:
+    """FastSurfer gives no intracranial volume: say so (None for the SAMSEG methods)."""
+    from medmcp_neuro_core.tools.segmentation import HEAD_SIZE_NOTE
+
+    return HEAD_SIZE_NOTE if method == "fastsurfer" else None
+
+
 def _arguments(**kwargs: Any) -> JsonDict:
     """The tool call's arguments as the job gets them (no None values)."""
     return {k: v for k, v in kwargs.items() if v is not None}
@@ -644,7 +651,10 @@ def segment_brain_batch(
     Methods (one per output_dir):
 
     - ``"fastsurfer"`` (default): FastSurfer per scan, as segment_brain (about 1 min
-      per scan on the GPU). Volumes and BrainSegVol (a brain volume, not an ICV).
+      per scan on the GPU). Volumes and BrainSegVol; no intracranial volume estimate:
+      BrainSegVol is brain volume, NOT a head-size normaliser (``head_size_note``). For
+      head-size normalisation use SAMSEG's sbTIV (``"samseg"`` / ``"samseg_long"``,
+      or run_samseg / run_samseg_long with samseg_stats).
     - ``"samseg"``: cross-sectional SAMSEG per scan on the T1w, as run_samseg (about 2 min
       per scan, CPU). Volumes and the intracranial volume sbTIV. No licence.
     - ``"samseg_long"``: longitudinal SAMSEG per subject over all its sessions in time
@@ -772,13 +782,14 @@ def segment_brain_batch(
         ),
         "summary_csv": str(summary),
         "log": str(jdir / _jobs.LOG_FILE),
+        "head_size_note": _head_size_note(method),
     }
     report = (
         "method, n_cases (scans; subjects for samseg_long), n_already_done, n_to_run "
         "(of which n_rerun_inputs_changed were done before from input files that have "
         "changed since, so they run again), "
         "estimated_time and output_dir; then every entry of problems (case_id and reason) as "
-        "cases that will NOT run"
+        "cases that will NOT run; if head_size_note is not null, say it once"
     )
     if n_run == 0:
         return {
@@ -897,6 +908,7 @@ def _summary(state: JsonDict, *, detailed: bool) -> JsonDict:
         out["failed_cases"] = failed_cases[:50]
         out["problems"] = list(request.get("problems") or [])[:50]
         out["summary_csv"] = str(outdir / SUMMARY_FILE)
+        out["head_size_note"] = _head_size_note(request.get("method"))
         out["error"] = state.get("error")
         out["log"] = str(Path(str(state.get("job_dir", ""))) / _jobs.LOG_FILE)
         if status in {"failed", "interrupted", "stopped"}:
@@ -952,7 +964,8 @@ def brain_batch_status(job_id: str | None = None) -> dict[str, Any]:
         "null fields. List every failed case with its error, and every input problem with "
         "its reason.\nIf failed: show error and the relevant part of log_tail. If "
         "interrupted or stopped: calling segment_brain_batch again with the same arguments "
-        "continues with the cases not yet done.\nNEXT ACTION: when done, give summary_csv "
+        "continues with the cases not yet done.\nIf head_size_note is not null, say it "
+        "once.\nNEXT ACTION: when done, give summary_csv "
         "(one row per scan) and offer a QC of the label maps (columns seg_nifti on "
         "qc_image) before any analysis; do not poll repeatedly unless asked to wait."
     )
