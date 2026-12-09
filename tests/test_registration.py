@@ -816,3 +816,78 @@ def test_child_error_message_reaches_the_user(tmp_path: Path) -> None:
         pytest.raises(RuntimeError, match="does not exist"),
     ):
         register_to_template(inp, transform_type="synquick", skull_stripped=False)
+
+
+def _two_same_named(tmp_path: Path) -> tuple[Path, list[Path]]:
+    fixed = tmp_path / "ref" / "sub-01_QSM.nii.gz"
+    fixed.parent.mkdir()
+    write_nifti(fixed)
+    moving: list[Path] = []
+    for folder in ("t1", "flair"):
+        (tmp_path / folder).mkdir()
+        moving.append(tmp_path / folder / "image.nii.gz")
+        write_nifti(moving[-1])
+    return fixed, moving
+
+
+def test_coregister_same_name_in_two_folders_does_not_overwrite(tmp_path: Path) -> None:
+    """t1/image.nii.gz and flair/image.nii.gz into one output_dir: folder name in front."""
+    fixed, moving = _two_same_named(tmp_path)
+    with (
+        patch(_CHECK_ANTSPY),
+        patch(_SUBPROCESS_RUN, side_effect=_mock_register),
+    ):
+        result = coregister(fixed, moving, transform_type="rigid", output_dir=tmp_path / "out")
+    names = [Path(p).name for p in result["registered_paths"]]
+    assert names == [
+        "t1_image_space-QSM_desc-ants.nii.gz",
+        "flair_image_space-QSM_desc-ants.nii.gz",
+    ]
+    assert sorted(Path(p).name for p in result["transform_paths"]) == [
+        "flair_image_to-QSM_desc-ants_xfm.mat",
+        "t1_image_to-QSM_desc-ants_xfm.mat",
+    ]
+    assert len(set(result["sidecar_paths"])) == 4
+    assert all(Path(p).exists() for p in result["sidecar_paths"])
+
+
+def test_coregister_same_name_in_two_folders_beside_each_source(tmp_path: Path) -> None:
+    """Without output_dir each output lies beside its own moving image, named as usual."""
+    fixed, moving = _two_same_named(tmp_path)
+    with (
+        patch(_CHECK_ANTSPY),
+        patch(_SUBPROCESS_RUN, side_effect=_mock_register),
+    ):
+        result = coregister(fixed, moving, transform_type="rigid")
+    assert result["registered_paths"] == [
+        str(tmp_path / "t1" / "image_space-QSM_desc-ants.nii.gz"),
+        str(tmp_path / "flair" / "image_space-QSM_desc-ants.nii.gz"),
+    ]
+
+
+def test_coregister_identical_paths_refused(tmp_path: Path) -> None:
+    """The same file twice would write one output twice: refused with a clear message."""
+    fixed = tmp_path / "sub-01_QSM.nii.gz"
+    write_nifti(fixed)
+    moving = tmp_path / "image.nii.gz"
+    write_nifti(moving)
+    with patch(_CHECK_ANTSPY), pytest.raises(ValueError, match="overwrite each other"):
+        coregister(fixed, [moving, moving], transform_type="rigid")
+
+
+def test_coregister_output_space(tmp_path: Path) -> None:
+    """output_space names the space when the fixed file name does not."""
+    _run_coregister(tmp_path, fixed_name="mag_e1.nii.gz")  # writes the input files
+    fixed = tmp_path / "mag_e1.nii.gz"
+    with (
+        patch(_CHECK_ANTSPY),
+        patch(_SUBPROCESS_RUN, side_effect=_mock_register),
+    ):
+        result = coregister(
+            fixed,
+            [tmp_path / "sub-01_FLAIR.nii.gz"],
+            transform_type="rigid",
+            output_dir=tmp_path / "out2",
+            output_space="QSM",
+        )
+    assert result["registered_paths"][0].endswith("sub-01_FLAIR_space-QSM_desc-ants.nii.gz")

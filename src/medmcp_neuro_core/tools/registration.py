@@ -97,7 +97,8 @@ def _transform_target(ants_file: Path, moving: Path, space: str, output_dir: Pat
 
     ``<stem>_to-<space>_desc-ants_xfm.mat`` (the affine), ``<stem>_to-<space>_desc-
     ants_warp.nii.gz`` (the SyN warp field) and ``<stem>_from-<space>_desc-ants_warp
-    .nii.gz`` (its inverse, template → native), beside the moving image.
+    .nii.gz`` (its inverse, template → native), beside the moving image. *moving*
+    is the path the outputs are named after (see ``_register_pair``'s ``name_as``).
     """
     name = ants_file.name
     if name.endswith("InverseWarp.nii.gz"):
@@ -123,14 +124,19 @@ def _register_pair(
     output_dir: Path | None,
     tool: str,
     parameters: dict[str, object],
+    name_as: Path | None = None,
 ) -> dict[str, object]:
     """Register *moving* to *fixed* and put every output where the convention says.
+
+    The outputs are named after *name_as* (a path in *moving*'s folder) when given,
+    else after *moving*.
 
     ANTs writes its transforms under a scratch prefix beside the outputs; they are
     then renamed (``_transform_target``) and every file gets its sidecar.
     """
+    named = name_as if name_as is not None else moving
     out_registered = _outputs.derived_path(
-        moving, desc=DESC, space=space, ext=".nii.gz", output_dir=output_dir
+        named, desc=DESC, space=space, ext=".nii.gz", output_dir=output_dir
     )
     folder = out_registered.parent
     with tempfile.TemporaryDirectory(dir=folder, prefix=".ants-") as tmp:
@@ -154,7 +160,7 @@ def _register_pair(
         ]:
             if raw in moved or not Path(raw).exists():
                 continue
-            target = _transform_target(Path(raw), moving, space, output_dir)
+            target = _transform_target(Path(raw), named, space, output_dir)
             shutil.move(raw, target)
             moved[raw] = str(target)
 
@@ -165,7 +171,7 @@ def _register_pair(
     sidecars += [sidecar(Path(t), tool, sources, parameters) for t in moved.values()]
     return {
         "registered": str(out_registered),
-        "prefix": str(folder / f"{nii_stem(moving)}_to-{_outputs.entity_value(space)}_desc-{DESC}"),
+        "prefix": str(folder / f"{nii_stem(named)}_to-{_outputs.entity_value(space)}_desc-{DESC}"),
         "fwd": fwd,
         "inv": inv,
         # Affines (.mat) in the inverse chain are inverted when applied; warp fields
@@ -369,11 +375,40 @@ def register_to_template(
 # ── coregister ─────────────────────────────────────────────────────────────────
 
 
+def _naming_sources(moving_paths: list[Path], output_dir: Path | None) -> list[Path]:
+    """The path each moving image's outputs are named after.
+
+    The image itself, unless two moving images would write the same file (same
+    file name in different folders, all written to one ``output_dir``): those are
+    named as ``<folder>_<file name>`` in their own folder, so nothing is overwritten.
+    """
+    keys = [
+        (_outputs.derived_folder(m, output_dir).resolve(), _outputs.source_stem(m))
+        for m in moving_paths
+    ]
+    dup = {k for k in keys if keys.count(k) > 1}
+    out = [
+        m.with_name(f"{m.parent.name}_{m.name}") if k in dup else m
+        for m, k in zip(moving_paths, keys, strict=True)
+    ]
+    final = [
+        (_outputs.derived_folder(m, output_dir).resolve(), _outputs.source_stem(n))
+        for m, n in zip(moving_paths, out, strict=True)
+    ]
+    if len(set(final)) != len(final):
+        raise ValueError(
+            "moving_paths contains images whose file and folder names are identical; "
+            "their outputs would overwrite each other. Rename or copy them first."
+        )
+    return out
+
+
 def coregister(
     fixed_path: Path,
     moving_paths: list[Path],
     transform_type: TransformType,
     output_dir: Path | None = None,
+    output_space: str | None = None,
 ) -> CoregisterResult:
     """Align multiple images of the same subject to a common reference image.
 
@@ -382,17 +417,24 @@ def coregister(
     to ask, in what order, and what to confirm.
 
     Registers each moving image to the fixed reference using ANTsPy. Intended for
-    within-subject multi-contrast alignment (e.g. FLAIR or T2w to T1w, DWI b0 to T1w).
+    within-subject multi-contrast alignment (e.g. FLAIR or T2w to T1w, DWI b0 to T1w,
+    or T1w, FLAIR and SWI to a QSM map's first-echo magnitude). Every registered image is
+    written on the fixed image's grid (same shape, voxel size and affine), so the outputs
+    can be stacked as model input channels. Linear types use mutual information, which
+    works across contrasts.
 
     Timing varies with image size and hardware; ``syn`` is significantly slower than the others.
 
     Outputs go beside each moving image (MedMCP's file convention), each with a
     ``.json`` sidecar; ``{fixed_label}`` is the fixed image's space (its BIDS suffix,
-    e.g. ``T1w``):
+    e.g. ``T1w``, or ``output_space``):
         - ``{moving_stem}_space-{fixed_label}_desc-ants.nii.gz`` — the aligned image.
         - ``{moving_stem}_to-{fixed_label}_desc-ants_xfm.mat`` — transform (linear types).
         - ``{moving_stem}_to-{fixed_label}_desc-ants_warp.nii.gz`` — warp field
           (syn/synquick only; its inverse is ``..._from-{fixed_label}_desc-ants_warp``).
+    Moving images whose outputs would land in one folder under one name (same file
+    name in different folders, with an ``output_dir``) get their folder name in front
+    of the stem, so outputs never overwrite each other.
 
     To apply the same transform to additional images, call ``apply_transform`` with
     the ``forward_transforms_list`` or ``inverse_transforms_list`` entries returned here.
@@ -410,6 +452,8 @@ def coregister(
             ``"syn"`` — affine + full SyN deformable warp; highest accuracy, slowest.
         output_dir: A folder the user asked for; used as given, the files keep their
             names. Leave empty to write beside each moving image.
+        output_space: Space label for the output names (e.g. ``"QSM"``). Defaults to the
+            fixed image's space from its file name (``sub-01_T1w`` -> ``T1w``).
 
     Returns:
         ``CoregisterResult`` on success, with every file written (``registered_paths``,
@@ -433,8 +477,9 @@ def coregister(
         require_image(moving, "Moving image")
 
     ants_type = _TRANSFORM_MAP[transform_type]
-    space = _space_label(fixed_path)
+    space = output_space or _space_label(fixed_path)
     timeout = _TIMEOUT_SYN if transform_type == "syn" else _TIMEOUT_FAST
+    naming = _naming_sources(moving_paths, output_dir)
 
     registered_paths: list[str] = []
     transform_prefixes: list[str] = []
@@ -444,7 +489,7 @@ def coregister(
     transform_paths: list[str] = []
     sidecar_paths: list[str] = []
 
-    for moving in moving_paths:
+    for moving, name_as in zip(moving_paths, naming, strict=True):
         print(
             f"[medmcp-neuro-core] coregister: {moving.name} → {fixed_path.name} …",
             file=sys.stderr,
@@ -459,6 +504,7 @@ def coregister(
             output_dir,
             "coregister",
             {"transform_type": transform_type, "fixed_space": space},
+            name_as=name_as,
         )
         registered_paths.append(str(reg["registered"]))
         transform_prefixes.append(str(reg["prefix"]))
