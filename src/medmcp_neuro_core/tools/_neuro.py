@@ -6,14 +6,33 @@ import os
 import shutil
 import sys
 import zlib
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
+
+from medmcp_neuro_core import _outputs
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 # Shared device convention: every GPU-capable tool accepts one of these (default "auto").
 Device = Literal["auto", "cuda", "mps", "cpu"]
+
+#: This stack's short name in MedMCP's file convention: results go to
+#: ``<workspace>/results/medmcp/neuro-core/``, sidecars name ``medmcp-neuro-core``.
+STACK = "neuro-core"
+
+
+def sidecar(
+    path: Path,
+    tool: str,
+    sources: Sequence[str | Path] | str | Path,
+    parameters: Mapping[str, object] | None = None,
+) -> str:
+    """Write the ``.json`` sidecar of an output (MedMCP's file convention); its path."""
+    return str(
+        _outputs.write_sidecar(path, stack=STACK, tool=tool, sources=sources, parameters=parameters)
+    )
 
 
 def nii_stem(path: Path) -> str:

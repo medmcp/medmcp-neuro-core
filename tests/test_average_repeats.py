@@ -49,14 +49,14 @@ def _repeats(tmp_path: Path, shifts: tuple[int, ...] = (0, 0, 0)) -> list[str]:
 
 
 def test_default_output_names() -> None:
-    """BIDS names keep the suffix last; others get _average."""
+    """The first scan's name without its repeat marker, plus _desc-average."""
     assert (
         default_output_name(Path("sub-01_ses-1_run-01_T1w.nii.gz"))
-        == "sub-01_ses-1_desc-average_T1w.nii.gz"
+        == "sub-01_ses-1_T1w_desc-average.nii.gz"
     )
     assert (
         default_output_name(Path("OAS2_0001_MR1_mpr-1_anon.nii.gz"))
-        == "OAS2_0001_MR1_anon_average.nii.gz"
+        == "OAS2_0001_MR1_anon_desc-average.nii.gz"
     )
 
 
@@ -70,7 +70,7 @@ def test_identical_grid_plain_mean(tmp_path: Path) -> None:
     assert 1 <= len(res["tell_the_user"]) <= 5
     assert all(len(line) <= 120 for line in res["tell_the_user"])
     out = Path(group["output"])
-    assert out.name == "sub-01_ses-1_desc-average_T1w.nii.gz"
+    assert out == tmp_path / "sub-01_ses-1_T1w_desc-average.nii.gz"
     img: Any = nib.load(str(out))  # pyright: ignore[reportUnknownMemberType]
     first: Any = nib.load(paths[0])  # pyright: ignore[reportUnknownMemberType]
     scans: list[Any] = [nib.load(p) for p in paths]  # pyright: ignore[reportUnknownMemberType]
@@ -82,8 +82,24 @@ def test_identical_grid_plain_mean(tmp_path: Path) -> None:
     assert all(r["corr_to_reference"] > 0.95 for r in group["qc"])
     for key in ("png", "log_json", "qc_csv"):
         assert Path(group[key]).is_file()
+    # The PNG, log and QC table are results: in results/medmcp/neuro-core/.
+    results = tmp_path / "results" / "medmcp" / "neuro-core"
+    assert group["png"] == str(results / "sub-01_ses-1_T1w_desc-average_snapshot.png")
+    assert group["log_json"] == str(results / "sub-01_ses-1_T1w_desc-average_log.json")
+    assert group["qc_csv"] == str(results / "sub-01_ses-1_T1w_desc-average_qc.csv")
+    # Every file has its sidecar; the log (itself JSON) gets _provenance.json.
+    assert sorted(group["sidecars"]) == sorted(
+        [
+            str(tmp_path / "sub-01_ses-1_T1w_desc-average.json"),
+            str(results / "sub-01_ses-1_T1w_desc-average_snapshot.json"),
+            str(results / "sub-01_ses-1_T1w_desc-average_log_provenance.json"),
+            str(results / "sub-01_ses-1_T1w_desc-average_qc.json"),
+        ]
+    )
+    side = json.loads((tmp_path / "sub-01_ses-1_T1w_desc-average.json").read_text())
+    assert side["Sources"] == paths and side["Parameters"]["register"] == "none"
     assert sorted(res["written"]) == sorted(
-        [group["output"], group["png"], group["log_json"], group["qc_csv"]]
+        [group["output"], group["png"], group["log_json"], group["qc_csv"], *group["sidecars"]]
     )
     log = json.loads(Path(group["log_json"]).read_text())
     assert log["register"] == "none" and len(log["inputs"]) == 3 and log["qc"]
@@ -209,6 +225,10 @@ def test_folder_pattern_exclude_and_groups(tmp_path: Path) -> None:
         folder=str(tmp_path / "ses-1"), pattern="*_T1w.nii.gz", output_dir=str(tmp_path / "o")
     )
     assert len(res2["groups"][0]["inputs"]) == 3
+    # A named output_dir takes every output, with the convention's names.
+    o = tmp_path / "o"
+    assert res2["groups"][0]["output"] == str(o / "sub-01_ses-1_T1w_desc-average.nii.gz")
+    assert res2["groups"][0]["qc_csv"] == str(o / "sub-01_ses-1_T1w_desc-average_qc.csv")
     batch = average_repeats(
         groups=[
             sorted(str(p) for p in (tmp_path / "ses-2").glob("*.nii.gz")),
@@ -229,7 +249,20 @@ def test_rigid_falls_back_to_antspy_without_freesurfer(tmp_path: Path) -> None:
     assert any("FreeSurfer not used" in line for line in res["tell_the_user"])
     assert group["qc"][1]["corr_after_rigid"] > group["qc"][1]["corr_to_reference"]
     mats = [p for p in res["written"] if p.endswith(".mat")]
-    assert len(mats) == 1
+    assert mats == [str(tmp_path / "sub-01_ses-1_run-02_T1w_to-average_desc-ants_xfm.mat")]
+    assert (tmp_path / "sub-01_ses-1_run-02_T1w_to-average_desc-ants_xfm.json").is_file()
+
+
+def test_named_output_path_is_used_exactly(tmp_path: Path) -> None:
+    """A file name the user asks for is the average; its tables still go to results."""
+    paths = _repeats(tmp_path)
+    target = tmp_path / "mine" / "avg.nii.gz"
+    res = average_repeats(input_paths=paths, output_path=str(target))
+    group = res["groups"][0]
+    assert group["output"] == str(target)
+    assert (tmp_path / "mine" / "avg.json").is_file()
+    results = tmp_path / "results" / "medmcp" / "neuro-core" / "mine"
+    assert group["qc_csv"] == str(results / "avg_qc.csv")
 
 
 def test_rigid_uses_mri_robust_template_with_licence(
@@ -240,9 +273,11 @@ def test_rigid_uses_mri_robust_template_with_licence(
     (home / "bin").mkdir(parents=True)
     (home / "bin" / "mri_robust_template").write_text("#!/bin/sh\n")
     monkeypatch.setenv("MEDMCP_FREESURFER_HOME", str(home))
-    lic = tmp_path / ".medmcp" / "licenses" / "freesurfer.txt"
-    lic.parent.mkdir(parents=True)
-    lic.write_text("someone@example.org\n12345\n abcdefg\n hijklmn\n")
+    old = tmp_path / ".medmcp" / "licenses" / "freesurfer.txt"
+    old.parent.mkdir(parents=True)
+    old.write_text("someone@example.org\n12345\n abcdefg\n hijklmn\n")
+    # A licence at the old place is moved to the workspace state on first use.
+    lic = tmp_path / ".medmcp-workspace" / "licenses" / "freesurfer.txt"
     paths = _repeats(tmp_path, shifts=(0, 1))
     seen: dict[str, Any] = {}
 
@@ -269,6 +304,11 @@ def test_rigid_uses_mri_robust_template_with_licence(
     assert group["engine"].startswith("FreeSurfer mri_robust_template")
     assert "--satit" in seen["cmd"]
     assert seen["env"]["FS_LICENSE"] == str(lic)
-    assert len([p for p in res["written"] if p.endswith(".lta")]) == 2
+    assert lic.is_file() and not old.exists()
+    ltas = sorted(p for p in res["written"] if p.endswith(".lta"))
+    assert ltas == [
+        str(tmp_path / f"sub-01_ses-1_run-0{i}_T1w_to-average_desc-robusttemplate_xfm.lta")
+        for i in (1, 2)
+    ]
     log_text = Path(group["log_json"]).read_text()
     assert "abcdefg" not in log_text and "abcdefg" not in json.dumps(res)

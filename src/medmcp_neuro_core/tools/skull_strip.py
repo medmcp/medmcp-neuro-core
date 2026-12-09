@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 from typing import TypedDict
 
+from medmcp_neuro_core import _outputs
 from medmcp_neuro_core.tools._hdbet_worker import WorkerError, get_worker, persist_enabled
 from medmcp_neuro_core.tools._neuro import (
     Device,
@@ -14,13 +15,18 @@ from medmcp_neuro_core.tools._neuro import (
     nii_stem,
     require_image,
     resolve_device,
+    sidecar,
 )
+
+#: The ``desc-`` of every skull-stripped image (MedMCP's file convention).
+DESC = "hdbet"
 
 
 class SkullStripResult(TypedDict):
     """Successful skull stripping result."""
 
     brain_path: str
+    sidecar_path: str
     input_path: str
     device: str
     _render: str
@@ -42,8 +48,9 @@ def skull_strip(
     """Extract brain from a structural NIfTI image using HD-BET.
 
     Runs HD-BET brain extraction on a 3-D NIfTI volume and writes the
-    skull-stripped brain to ``output_dir`` with a ``_skullstripped`` suffix
-    (e.g. ``sub-01_T1w.nii.gz`` → ``sub-01_T1w_skullstripped.nii.gz``).
+    skull-stripped brain beside the input as ``<stem>_desc-hdbet.nii.gz`` (e.g.
+    ``sub-01_T1w.nii.gz`` → ``sub-01_T1w_desc-hdbet.nii.gz``), with a ``.json``
+    sidecar saying what made it (MedMCP's file convention).
 
     The compute device follows the shared device convention: ``"auto"`` (default)
     selects the best available — CUDA (NVIDIA), then MPS (Apple Silicon), then CPU —
@@ -55,13 +62,14 @@ def skull_strip(
         input_path: Absolute path to the input NIfTI file (.nii or .nii.gz).
             Must be a 3-D volume; 4-D images are not supported by HD-BET.
             Use fslsplit to extract individual volumes from a 4-D series first.
-        output_dir: Directory where the skull-stripped image is written.
-            Defaults to the same directory as ``input_path``.
+        output_dir: A folder the user asked for; used as given, the file keeps its
+            name. Leave empty to write beside the input.
         device: Compute device — ``"auto"`` (default; cuda > mps > cpu), or force
             ``"cuda"`` / ``"mps"`` / ``"cpu"``.
 
     Returns:
-        ``SkullStripResult`` with paths to the skull-stripped image.
+        ``SkullStripResult`` with the skull-stripped image (``brain_path``) and its
+        ``sidecar_path``.
 
     Raises:
         FileNotFoundError: If ``input_path`` does not exist.
@@ -71,12 +79,10 @@ def skull_strip(
     require_image(input_path)
 
     resolved = resolve_device(device)  # 'auto' -> cuda > mps > cpu; report the resolved one
-    out_dir = output_dir if output_dir is not None else input_path.parent
     stem = nii_stem(input_path)
-    brain_path = out_dir / f"{stem}_skullstripped.nii.gz"
+    brain_path = _outputs.derived_path(input_path, desc=DESC, ext=".nii.gz", output_dir=output_dir)
     use_tta = resolved != "cpu"
 
-    out_dir.mkdir(parents=True, exist_ok=True)
     print(
         f"[medmcp-neuro-core] skull_strip: starting HD-BET on {resolved}...",
         file=sys.stderr,
@@ -99,11 +105,18 @@ def skull_strip(
 
     if not brain_path.exists():
         raise RuntimeError(f"Skull stripping completed but output not found: {brain_path}")
+    side = sidecar(
+        brain_path,
+        "skull_strip",
+        [input_path],
+        {"method": "HD-BET", "device": resolved, "test_time_augmentation": use_tta},
+    )
 
     cuda_note = cuda_unavailable_note()
     device_note = (f"\n{cuda_note.strip()}") if resolved == "cpu" and cuda_note else ""
     result: SkullStripResult = {
         "brain_path": str(brain_path),
+        "sidecar_path": side,
         "input_path": str(input_path),
         "device": resolved,
         "_render": (

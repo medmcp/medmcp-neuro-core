@@ -2,14 +2,19 @@
 
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import Literal, TypedDict
 
-from medmcp_neuro_core.tools._neuro import nii_stem, require_image
+from medmcp_neuro_core import _outputs
+from medmcp_neuro_core.tools._neuro import nii_stem, require_image, sidecar
 from medmcp_neuro_core.tools._template import TemplateName, get_mni152_1mm
+
+#: The ``desc-`` of everything ANTs registers or resamples (MedMCP's file convention).
+DESC = "ants"
 
 _TIMEOUT_FAST = 3600  # rigid / similarity / affine / synquick (≤1 h)
 _TIMEOUT_SYN = 7200  # full SyN                               (≤2 h)
@@ -34,6 +39,8 @@ class RegisterToTemplateResult(TypedDict):
     registered_path: str
     transform_prefix: str
     forward_transforms: list[str]
+    transform_paths: list[str]
+    sidecar_paths: list[str]
     inverse_transforms: list[str]
     inverse_invert_flags: list[bool]
     template_path: str
@@ -47,6 +54,8 @@ class CoregisterResult(TypedDict):
     registered_paths: list[str]
     transform_prefixes: list[str]
     forward_transforms_list: list[list[str]]
+    transform_paths: list[str]
+    sidecar_paths: list[str]
     inverse_transforms_list: list[list[str]]
     inverse_invert_flags_list: list[list[bool]]
     fixed_path: str
@@ -58,6 +67,7 @@ class ApplyTransformResult(TypedDict):
     """Successful transform-application result."""
 
     output_path: str
+    sidecar_path: str
     _render: str
 
 
@@ -65,8 +75,105 @@ class ApplyTransformResult(TypedDict):
 
 
 def _space_label(path: Path) -> str:
-    """Extract the last BIDS entity from a NIfTI filename as a space label."""
-    return nii_stem(path).rsplit("_", 1)[-1]
+    """The space an image is in, from its file name, for ``space-``/``to-`` in a name.
+
+    Its own ``space-X`` part if it has one (``T1w_space-MNI152NLin2009cAsym_desc-ants``
+    is in MNI152NLin2009cAsym); else a TemplateFlow template's ``tpl-X`` part
+    (``tpl-MNIPediatricAsym_res-01_T1w``); else its last part that is not a
+    ``key-value`` pair (the BIDS suffix: ``sub-01_T1w_desc-hdbet`` is a ``T1w``); else
+    its whole name.
+    """
+    parts = nii_stem(path).split("_")
+    for key in ("space-", "tpl-"):
+        values = [p.removeprefix(key) for p in parts if p.startswith(key)]
+        if values and values[-1]:
+            return values[-1]
+    plain = [p for p in parts if p and "-" not in p]
+    return plain[-1] if plain else nii_stem(path)
+
+
+def _transform_target(ants_file: Path, moving: Path, space: str, output_dir: Path | None) -> Path:
+    """Where a transform ANTs wrote under a scratch prefix goes (MedMCP's file convention).
+
+    ``<stem>_to-<space>_desc-ants_xfm.mat`` (the affine), ``<stem>_to-<space>_desc-
+    ants_warp.nii.gz`` (the SyN warp field) and ``<stem>_from-<space>_desc-ants_warp
+    .nii.gz`` (its inverse, template → native), beside the moving image.
+    """
+    name = ants_file.name
+    if name.endswith("InverseWarp.nii.gz"):
+        entities, suffix, ext = {"from": space}, "warp", ".nii.gz"
+    elif name.endswith("Warp.nii.gz"):
+        entities, suffix, ext = {"to": space}, "warp", ".nii.gz"
+    elif name.endswith(".mat"):
+        entities, suffix, ext = {"to": space}, "xfm", ".mat"
+    else:  # not written by ants.registration today; keep it apart from the others
+        step, ext = _outputs.split_extension(name)
+        entities, suffix = {"to": space, "part": step or "x"}, "xfm"
+    return _outputs.derived_path(
+        moving, desc=DESC, suffix=suffix, entities=entities, ext=ext, output_dir=output_dir
+    )
+
+
+def _register_pair(
+    fixed: Path,
+    moving: Path,
+    space: str,
+    ants_type: str,
+    timeout: int,
+    output_dir: Path | None,
+    tool: str,
+    parameters: dict[str, object],
+) -> dict[str, object]:
+    """Register *moving* to *fixed* and put every output where the convention says.
+
+    ANTs writes its transforms under a scratch prefix beside the outputs; they are
+    then renamed (``_transform_target``) and every file gets its sidecar.
+    """
+    out_registered = _outputs.derived_path(
+        moving, desc=DESC, space=space, ext=".nii.gz", output_dir=output_dir
+    )
+    folder = out_registered.parent
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".ants-") as tmp:
+        run_result = _run_antspy(
+            {
+                "operation": "register",
+                "fixed_path": str(fixed),
+                "moving_path": str(moving),
+                "out_registered": str(out_registered),
+                "outprefix": str(Path(tmp) / "xfm_"),
+                "type_of_transform": ants_type,
+            },
+            timeout,
+        )
+        if not out_registered.exists():
+            raise RuntimeError(f"Registration completed but output not found: {out_registered}")
+        moved: dict[str, str] = {}
+        for raw in [
+            *_str_list(run_result.get("fwdtransforms")),
+            *_str_list(run_result.get("invtransforms")),
+        ]:
+            if raw in moved or not Path(raw).exists():
+                continue
+            target = _transform_target(Path(raw), moving, space, output_dir)
+            shutil.move(raw, target)
+            moved[raw] = str(target)
+
+    fwd = [moved.get(t, t) for t in _str_list(run_result.get("fwdtransforms"))]
+    inv = [moved.get(t, t) for t in _str_list(run_result.get("invtransforms"))]
+    sources = [str(moving), str(fixed)]
+    sidecars = [sidecar(out_registered, tool, sources, parameters)]
+    sidecars += [sidecar(Path(t), tool, sources, parameters) for t in moved.values()]
+    return {
+        "registered": str(out_registered),
+        "prefix": str(folder / f"{nii_stem(moving)}_to-{_outputs.entity_value(space)}_desc-{DESC}"),
+        "fwd": fwd,
+        "inv": inv,
+        # Affines (.mat) in the inverse chain are inverted when applied; warp fields
+        # (.nii.gz) are the inverse field itself.
+        "inv_flags": [t.endswith(".mat") for t in inv],
+        "transforms": list(moved.values()),
+        "sidecars": sidecars,
+    }
 
 
 def _check_antspy() -> None:
@@ -153,13 +260,12 @@ def register_to_template(
 
     Timing varies with image size and hardware; ``syn`` is significantly slower than the others.
 
-    Output is written to ``output_dir`` (defaults to the same directory as the input).
-
-    Output files written to ``output_dir``:
-        - ``{stem}_space-{space}.nii.gz`` — registered image (BIDS-named).
-        - ``{stem}_to_{space}_0GenericAffine.mat`` — affine/rigid transform.
-        - ``{stem}_to_{space}_1Warp.nii.gz`` — SyN warp field (syn/synquick only).
-        - ``{stem}_to_{space}_1InverseWarp.nii.gz`` — inverse warp (syn/synquick only).
+    Outputs go beside the input (MedMCP's file convention), each with a ``.json``
+    sidecar saying what made it:
+        - ``{stem}_space-{space}_desc-ants.nii.gz`` — the registered image.
+        - ``{stem}_to-{space}_desc-ants_xfm.mat`` — affine/rigid transform.
+        - ``{stem}_to-{space}_desc-ants_warp.nii.gz`` — SyN warp field (syn/synquick only).
+        - ``{stem}_from-{space}_desc-ants_warp.nii.gz`` — inverse warp (syn/synquick only).
 
     Args:
         input_path: Absolute path to the structural NIfTI (.nii or .nii.gz).
@@ -176,16 +282,19 @@ def register_to_template(
             (``desc-brain``) MNI152 template so that skull tissue in the reference
             does not degrade registration quality. Ignored when ``template_path`` is
             provided explicitly.
-        output_dir: Directory where outputs are written. Defaults to ``input_path.parent``.
+        output_dir: A folder the user asked for; used as given, the files keep their
+            names. Leave empty to write beside the input.
         template_path: Custom reference template. Overrides ``template_name``.
         template_name: Built-in MNI152 1 mm template to register to when
             ``template_path`` is omitted: ``"MNI152NLin2009cAsym"`` (default) or
             ``"MNI152NLin6Asym"``. Ignored when ``template_path`` is provided explicitly.
 
     Returns:
-        ``RegisterToTemplateResult`` on success. Pass ``forward_transforms`` directly
-        to ``apply_transform`` to warp additional images into template space. For
-        native space, pass ``inverse_transforms`` with ``invert_flags=inverse_invert_flags``.
+        ``RegisterToTemplateResult`` on success, with every file written
+        (``registered_path``, ``transform_paths``, ``sidecar_paths``). Pass
+        ``forward_transforms`` directly to ``apply_transform`` to warp additional
+        images into template space. For native space, pass ``inverse_transforms``
+        with ``invert_flags=inverse_invert_flags``.
 
     Raises:
         FileNotFoundError: If ``input_path`` or the resolved template does not exist.
@@ -195,9 +304,6 @@ def register_to_template(
     _check_antspy()
     require_image(input_path)
 
-    out_dir = output_dir if output_dir is not None else input_path.parent
-    out_dir.mkdir(parents=True, exist_ok=True)
-
     if template_path is not None:
         tmpl = template_path
     else:
@@ -205,10 +311,7 @@ def register_to_template(
     if not tmpl.exists():
         raise FileNotFoundError(f"Template not found: {tmpl}")
 
-    stem = nii_stem(input_path)
     space = template_name if template_path is None else _space_label(tmpl)
-    out_registered = out_dir / f"{stem}_space-{space}.nii.gz"
-    prefix = str(out_dir / f"{stem}_to_{space}_")
     ants_type = _TRANSFORM_MAP[transform_type]
     timeout = _TIMEOUT_SYN if transform_type == "syn" else _TIMEOUT_FAST
 
@@ -217,31 +320,29 @@ def register_to_template(
         file=sys.stderr,
         flush=True,
     )
-    run_result = _run_antspy(
-        {
-            "operation": "register",
-            "fixed_path": str(tmpl),
-            "moving_path": str(input_path),
-            "out_registered": str(out_registered),
-            "outprefix": prefix,
-            "type_of_transform": ants_type,
-        },
+    reg = _register_pair(
+        tmpl,
+        input_path,
+        space,
+        ants_type,
         timeout,
+        output_dir,
+        "register_to_template",
+        {
+            "transform_type": transform_type,
+            "template": str(tmpl) if template_path is not None else template_name,
+            "skull_stripped_template": skull_stripped if template_path is None else None,
+        },
     )
 
-    if not out_registered.exists():
-        raise RuntimeError(f"Registration completed but output not found: {out_registered}")
-
-    fwd = _str_list(run_result.get("fwdtransforms"))
-    inv = _str_list(run_result.get("invtransforms"))
-    inv_flags = _bool_list(run_result.get("inverse_invert_flags"))
-
     result: RegisterToTemplateResult = {
-        "registered_path": str(out_registered),
-        "transform_prefix": prefix,
-        "forward_transforms": fwd,
-        "inverse_transforms": inv,
-        "inverse_invert_flags": inv_flags,
+        "registered_path": str(reg["registered"]),
+        "transform_prefix": str(reg["prefix"]),
+        "forward_transforms": _str_list(reg["fwd"]),
+        "transform_paths": _str_list(reg["transforms"]),
+        "sidecar_paths": _str_list(reg["sidecars"]),
+        "inverse_transforms": _str_list(reg["inv"]),
+        "inverse_invert_flags": _bool_list(reg["inv_flags"]),
         "template_path": str(tmpl),
         "transform_type": transform_type,
         "_render": (
@@ -285,12 +386,13 @@ def coregister(
 
     Timing varies with image size and hardware; ``syn`` is significantly slower than the others.
 
-    Output is written to ``output_dir`` (defaults to the same directory as ``fixed_path``).
-
-    Output files written to ``output_dir`` for each moving image:
-        - ``{moving_stem}_space-{fixed_label}.nii.gz`` — aligned image (BIDS-named).
-        - ``{moving_stem}_to_{fixed_label}_0GenericAffine.mat`` — transform (linear types).
-        - ``{moving_stem}_to_{fixed_label}_1Warp.nii.gz`` — warp field (syn/synquick only).
+    Outputs go beside each moving image (MedMCP's file convention), each with a
+    ``.json`` sidecar; ``{fixed_label}`` is the fixed image's space (its BIDS suffix,
+    e.g. ``T1w``):
+        - ``{moving_stem}_space-{fixed_label}_desc-ants.nii.gz`` — the aligned image.
+        - ``{moving_stem}_to-{fixed_label}_desc-ants_xfm.mat`` — transform (linear types).
+        - ``{moving_stem}_to-{fixed_label}_desc-ants_warp.nii.gz`` — warp field
+          (syn/synquick only; its inverse is ``..._from-{fixed_label}_desc-ants_warp``).
 
     To apply the same transform to additional images, call ``apply_transform`` with
     the ``forward_transforms_list`` or ``inverse_transforms_list`` entries returned here.
@@ -306,10 +408,12 @@ def coregister(
             ``"synquick"`` — affine + fast SyN deformable warp; corrects non-linear
             differences including EPI distortion.
             ``"syn"`` — affine + full SyN deformable warp; highest accuracy, slowest.
-        output_dir: Directory where outputs are written. Defaults to ``fixed_path.parent``.
+        output_dir: A folder the user asked for; used as given, the files keep their
+            names. Leave empty to write beside each moving image.
 
     Returns:
-        ``CoregisterResult`` on success.
+        ``CoregisterResult`` on success, with every file written (``registered_paths``,
+        ``transform_paths``, ``sidecar_paths``).
 
     Raises:
         FileNotFoundError: If ``fixed_path`` or any entry in ``moving_paths`` is missing.
@@ -328,9 +432,6 @@ def coregister(
     for moving in moving_paths:
         require_image(moving, "Moving image")
 
-    out_dir = output_dir if output_dir is not None else fixed_path.parent
-    out_dir.mkdir(parents=True, exist_ok=True)
-
     ants_type = _TRANSFORM_MAP[transform_type]
     space = _space_label(fixed_path)
     timeout = _TIMEOUT_SYN if transform_type == "syn" else _TIMEOUT_FAST
@@ -340,37 +441,32 @@ def coregister(
     forward_transforms_list: list[list[str]] = []
     inverse_transforms_list: list[list[str]] = []
     inverse_invert_flags_list: list[list[bool]] = []
+    transform_paths: list[str] = []
+    sidecar_paths: list[str] = []
 
     for moving in moving_paths:
-        stem = nii_stem(moving)
-        out_registered = out_dir / f"{stem}_space-{space}.nii.gz"
-        prefix = str(out_dir / f"{stem}_to_{space}_")
-
         print(
             f"[medmcp-neuro-core] coregister: {moving.name} → {fixed_path.name} …",
             file=sys.stderr,
             flush=True,
         )
-        run_result = _run_antspy(
-            {
-                "operation": "register",
-                "fixed_path": str(fixed_path),
-                "moving_path": str(moving),
-                "out_registered": str(out_registered),
-                "outprefix": prefix,
-                "type_of_transform": ants_type,
-            },
+        reg = _register_pair(
+            fixed_path,
+            moving,
+            space,
+            ants_type,
             timeout,
+            output_dir,
+            "coregister",
+            {"transform_type": transform_type, "fixed_space": space},
         )
-
-        if not out_registered.exists():
-            raise RuntimeError(f"Coregistration completed but output not found: {out_registered}")
-
-        registered_paths.append(str(out_registered))
-        transform_prefixes.append(prefix)
-        forward_transforms_list.append(_str_list(run_result.get("fwdtransforms")))
-        inverse_transforms_list.append(_str_list(run_result.get("invtransforms")))
-        inverse_invert_flags_list.append(_bool_list(run_result.get("inverse_invert_flags")))
+        registered_paths.append(str(reg["registered"]))
+        transform_prefixes.append(str(reg["prefix"]))
+        forward_transforms_list.append(_str_list(reg["fwd"]))
+        inverse_transforms_list.append(_str_list(reg["inv"]))
+        inverse_invert_flags_list.append(_bool_list(reg["inv_flags"]))
+        transform_paths += _str_list(reg["transforms"])
+        sidecar_paths += _str_list(reg["sidecars"])
 
     reg_list = "\n".join(f"  {p}" for p in registered_paths)
     fwd_lines = "\n".join(
@@ -382,6 +478,8 @@ def coregister(
         "registered_paths": registered_paths,
         "transform_prefixes": transform_prefixes,
         "forward_transforms_list": forward_transforms_list,
+        "transform_paths": transform_paths,
+        "sidecar_paths": sidecar_paths,
         "inverse_transforms_list": inverse_transforms_list,
         "inverse_invert_flags_list": inverse_invert_flags_list,
         "fixed_path": str(fixed_path),
@@ -430,7 +528,8 @@ def apply_transform(
     warp from native into template space; pass ``inverse_transforms`` together with
     ``invert_flags=inverse_invert_flags`` to go back into native space.
 
-    Output is written to ``output_dir`` (defaults to the same directory as the input).
+    The output goes beside the input as ``{stem}_space-{space}_desc-ants.nii.gz``,
+    with a ``.json`` sidecar (MedMCP's file convention).
 
     Args:
         input_path: Image to transform (.nii or .nii.gz).
@@ -438,20 +537,22 @@ def apply_transform(
         transforms: Ordered list of transform file paths from a prior registration.
             Pass ``forward_transforms`` or ``inverse_transforms`` from
             ``register_to_template`` or ``coregister`` directly.
-        output_dir: Directory where the transformed image is written. Defaults to
-            ``input_path.parent``.
+        output_dir: A folder the user asked for; used as given, the file keeps its
+            name. Leave empty to write beside the input.
         interpolation: Resampling method. Use ``"NearestNeighbor"`` for integer
             labels (brain masks, atlas parcellations). Defaults to ``"Linear"``.
-        output_space: BIDS space label for the output filename. Inferred from the
-            last BIDS entity of ``reference_path`` if omitted. Pass explicitly when
-            the reference is a template (e.g. ``output_space="MNI152NLin2009cAsym"``).
+        output_space: Space label for the output's ``space-`` part. Inferred from
+            ``reference_path`` if omitted (its ``space-`` part, else its BIDS suffix).
+            Pass explicitly when the reference is a template (e.g.
+            ``output_space="MNI152NLin2009cAsym"``).
         invert_flags: Per-transform inversion flags (one ``bool`` per entry in
             ``transforms``). Required when applying ``inverse_transforms`` from a
             rigid or affine registration — pass ``inverse_invert_flags`` from the
             registration result directly.
 
     Returns:
-        ``ApplyTransformResult`` with the path to the transformed image.
+        ``ApplyTransformResult`` with the transformed image (``output_path``) and its
+        ``sidecar_path``.
 
     Raises:
         FileNotFoundError: If ``input_path`` or ``reference_path`` does not exist.
@@ -462,12 +563,10 @@ def apply_transform(
     require_image(input_path)
     require_image(reference_path, "Reference")
 
-    out_dir = output_dir if output_dir is not None else input_path.parent
-    out_dir.mkdir(parents=True, exist_ok=True)
-
     space = output_space if output_space is not None else _space_label(reference_path)
-    stem = nii_stem(input_path)
-    out_path = out_dir / f"{stem}_space-{space}.nii.gz"
+    out_path = _outputs.derived_path(
+        input_path, desc=DESC, space=space, ext=".nii.gz", output_dir=output_dir
+    )
 
     payload: dict[str, object] = {
         "operation": "apply_transforms",
@@ -489,9 +588,16 @@ def apply_transform(
 
     if not out_path.exists():
         raise RuntimeError(f"apply_transform completed but output not found: {out_path}")
+    side = sidecar(
+        out_path,
+        "apply_transform",
+        [str(input_path), str(reference_path), *transforms],
+        {"interpolation": interpolation, "space": space, "invert_flags": invert_flags},
+    )
 
     result: ApplyTransformResult = {
         "output_path": str(out_path),
+        "sidecar_path": side,
         "_render": (
             "DISPLAY RULES — follow exactly:\n"
             "Report as a compact key-value list:\n"

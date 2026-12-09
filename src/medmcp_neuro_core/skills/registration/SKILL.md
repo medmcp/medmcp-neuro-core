@@ -71,11 +71,21 @@ default) is only right for scans on the same grid with little motion; when the t
 refuses the grid or flags a moved scan, offer `register="rigid"` or `exclude` for that
 scan. Show `tell_the_user` as given; do not write ANTs/FSL commands for this yourself.
 
+## Where outputs go
+
+Every registered or resampled image, and every transform, goes beside the image that
+moved (MedMCP's file convention), with a `.json` sidecar: `<stem>_space-<space>_desc-ants.nii.gz`,
+`<stem>_to-<space>_desc-ants_xfm.mat` (affine), `<stem>_to-<space>_desc-ants_warp.nii.gz`
+and `<stem>_from-<space>_desc-ants_warp.nii.gz` (SyN warp and its inverse).
+`average_repeats` writes `<stem>_desc-average.nii.gz` beside the first scan, its PNG,
+log and QC table in `results/medmcp/neuro-core/<its folders>/`. A folder the user names
+(`output_dir`) is used as given. Pass on the paths the result returns; never guess them.
+
 ## Gotchas
 
 - For label images (brain masks, atlas parcellations), use `interpolation="NearestNeighbor"`
   in `apply_transform` to avoid interpolation artifacts on integer labels.
 - When applying transforms where the reference is the MNI template, pass
-  `output_space="MNI152NLin2009cAsym"` explicitly so the BIDS output filename is correct.
+  `output_space="MNI152NLin2009cAsym"` explicitly so the output's `space-` part is correct.
 - Transforms from `register_to_template` and `coregister` can be composed: concatenate
   the transform lists in application order when calling `apply_transform`.

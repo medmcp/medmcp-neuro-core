@@ -17,12 +17,13 @@ import pytest
 
 from medmcp_neuro_core.tools.freesurfer import _jobs
 from medmcp_neuro_core.tools.freesurfer.recon import (
+    job_arguments,
     prepare_recon_all,
     recon_all_command,
     recon_all_status,
     run_recon_all,
 )
-from tests.conftest import write_running_job
+from tests.conftest import write_fs_nifti, write_running_job
 
 FAKE_RECON_ALL = """#!/usr/bin/env bash
 # Stand-in for recon-all: -s <subject> -i <t1> -sd <subjects_dir> ...
@@ -100,7 +101,7 @@ def test_without_licence_nothing_starts(workspace: Path, t1: Path) -> None:
     assert "registration" in (result["error"] or "")
     assert "medmcp_job" not in result
     assert not (workspace / "subjects").exists()
-    assert not (workspace / ".medmcp" / "freesurfer").exists()
+    assert not (workspace / ".medmcp-workspace" / "jobs").exists()
 
 
 def test_existing_subject_is_refused(workspace: Path, licence: Path, t1: Path) -> None:
@@ -126,7 +127,7 @@ def test_core_job_request(
     assert result.get("medmcp_job") == {"name": "recon-all s1"}
     assert "started: true" in result["_render"]
     assert not (workspace / "subjects" / "s1").exists()
-    assert not (workspace / ".medmcp" / "freesurfer" / "jobs").exists()
+    assert not (workspace / ".medmcp-workspace" / "jobs" / "freesurfer").exists()
 
 
 def test_busy_job_slot_waits(
@@ -172,7 +173,7 @@ def test_job_runs_recon_all_and_records_done(
     workspace: Path, licence: Path, t1: Path, fake_freesurfer: Path
 ) -> None:
     """The core's job command line runs recon-all and records the outcome."""
-    progress = workspace / ".medmcp" / "jobs" / "abc.json"
+    progress = workspace / ".medmcp-workspace" / "jobs" / "abc.json"
     progress.parent.mkdir(parents=True)
     args = {"t1_path": str(t1), "output_dir": str(workspace / "subjects"), "threads": 1}
     proc = _job(args, MEDMCP_JOB_ID="abc123abc123", MEDMCP_JOB_PROGRESS=str(progress))
@@ -184,7 +185,7 @@ def test_job_runs_recon_all_and_records_done(
     assert (subject / "omp_threads.txt").read_text().strip() == "1"
 
     job_id = _jobs.job_id_for(subject)
-    state = _jobs.read_state(workspace / ".medmcp" / "freesurfer" / "jobs" / job_id)
+    state = _jobs.read_state(workspace / ".medmcp-workspace" / "jobs" / "freesurfer" / job_id)
     assert state is not None
     assert state["status"] == "done" and state["exit_code"] == 0
     assert state["core_job_id"] == "abc123abc123"
@@ -242,7 +243,7 @@ def test_dead_job_reads_as_interrupted(workspace: Path) -> None:
         "#@# SubCort Seg Sat Nov 14 08:42:22 UTC 2026\n"
     )
     job_id = _jobs.job_id_for(subject)
-    jdir = workspace / ".medmcp" / "freesurfer" / "jobs" / job_id
+    jdir = workspace / ".medmcp-workspace" / "jobs" / "freesurfer" / job_id
     _jobs.write_state(
         jdir,
         {
@@ -266,3 +267,34 @@ def test_status_of_unknown_run(workspace: Path) -> None:
     """An unknown id says how to find runs."""
     with pytest.raises(FileNotFoundError, match="without an"):
         recon_all_status("nothing-here")
+
+
+def test_default_subjects_folder_is_in_the_results(
+    workspace: Path, licence: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without output_dir the subjects folder is under the T1's folders in the results."""
+    monkeypatch.setenv("MEDMCP_JOBS", "1")
+    case = workspace / "IXI" / "IXI002"
+    case.mkdir(parents=True)
+    t1 = write_fs_nifti(case / "T1w.nii.gz", (64, 64, 48), (1.0, 1.0, 1.0))
+    result = run_recon_all(str(t1))
+    subjects = workspace / "results" / "medmcp" / "neuro-core" / "IXI" / "IXI002" / "freesurfer"
+    assert result["status"] == "requested"
+    assert result["subject_dir"] == str(subjects / "T1w")
+    # The job is asked for with the folder spelled out, so it writes to the same place.
+    request = prepare_recon_all(str(t1))
+    assert job_arguments(request)["output_dir"] == str(subjects)
+
+
+def test_old_job_records_are_moved(workspace: Path) -> None:
+    """Records in <workspace>/.medmcp/freesurfer/jobs move to .medmcp-workspace on first use."""
+    old = workspace / ".medmcp" / "freesurfer" / "jobs" / "s1-0000"
+    _jobs.write_state(
+        old, {"job_id": "s1-0000", "status": "done", "subject_dir": str(workspace / "s1")}
+    )
+    status = recon_all_status()
+    new = workspace / ".medmcp-workspace" / "jobs" / "freesurfer"
+    assert status["registry"] == str(new)
+    assert [r["job_id"] for r in status["runs"]] == ["s1-0000"]
+    assert (new / "s1-0000" / "state.json").is_file()
+    assert not old.exists()

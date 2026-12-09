@@ -13,13 +13,21 @@ licence only, so a licence problem is never confused with anything else (for
 example MedMCP's background-job slot being busy, which is not a licence problem).
 """
 
+import logging
 from pathlib import Path
 
+from medmcp_neuro_core import _outputs
 from medmcp_neuro_core.tools.freesurfer._workspace import resolve_inside, workspace_root
 
+log = logging.getLogger(__name__)
+
 REGISTRATION_URL = "https://surfer.nmr.mgh.harvard.edu/registration.html"
-# Where the tools look by default, relative to the workspace.
-DEFAULT_RELATIVE = Path(".medmcp") / "licenses" / "freesurfer.txt"
+LICENCE_FILE = "freesurfer.txt"
+# Where the tools look by default, relative to the workspace (workspace state,
+# MedMCP's file convention).
+DEFAULT_RELATIVE = Path(_outputs.STATE_DIR) / "licenses" / LICENCE_FILE
+# Where it was before the convention; moved to DEFAULT_RELATIVE on first use.
+LEGACY_RELATIVE = _outputs.legacy_state("licenses", LICENCE_FILE)
 # A FreeSurfer licence is a few lines; anything far larger is not one.
 _MAX_BYTES = 64 * 1024
 # license.txt: email, number, key (and, since FreeSurfer 7, a second key line).
@@ -152,12 +160,51 @@ def check_license(path: Path) -> None:
         )
 
 
+def _mounts_under(folder: Path, mountinfo: Path = Path("/proc/self/mountinfo")) -> bool:
+    """Whether anything is mounted at or below *folder* (e.g. a licence file bind mount)."""
+    try:
+        lines = mountinfo.read_text().splitlines()
+    except OSError:
+        return False
+    target = str(folder.resolve())
+    for line in lines:
+        fields = line.split()
+        if len(fields) > 4:
+            point = _outputs._unescape_mount(fields[4])  # pyright: ignore[reportPrivateUsage]
+            if point == target or point.startswith(target + "/"):
+                return True
+    return False
+
+
+def default_license_path(ws: Path) -> Path:
+    """``<workspace>/.medmcp-workspace/licenses/freesurfer.txt``, moved from ``.medmcp/``.
+
+    The licences folder of older versions (``<workspace>/.medmcp/licenses/``) is moved
+    to the new place on first use, as a whole (MedMCP's file convention). An old
+    folder with something mounted into it (a licence file bind-mounted read-only)
+    cannot be moved and is never copied: the licence is then used where it is.
+    """
+    legacy_dir = ws / LEGACY_RELATIVE.parent
+    new = ws / DEFAULT_RELATIVE
+    if legacy_dir.exists() and _mounts_under(legacy_dir.parent):
+        return ws / LEGACY_RELATIVE if not new.exists() else new
+    try:
+        _outputs.state_dir("licenses", legacy=[LEGACY_RELATIVE.parent], workspace=ws)
+    except OSError as exc:  # a read-only workspace: look where the file is
+        log.warning("could not prepare %s: %s", new.parent, exc)
+    old = ws / LEGACY_RELATIVE
+    if not new.exists() and old.exists():
+        return old
+    return new
+
+
 def find_license(license_path: str | Path | None = None) -> Path:
     """Return the path of the user's FreeSurfer licence file, after checking it.
 
     Args:
         license_path: An explicit licence file inside the workspace. Default:
-            ``<workspace>/.medmcp/licenses/freesurfer.txt``.
+            ``<workspace>/.medmcp-workspace/licenses/freesurfer.txt`` (a licence at
+            the old place, ``<workspace>/.medmcp/licenses/``, is moved there first).
 
     Raises:
         LicenseMissingError: no licence file; the message says how to get one and
@@ -176,7 +223,7 @@ def find_license(license_path: str | Path | None = None) -> Path:
                 f"save it there themselves. {HANDS_OFF}"
             ) from None
     elif ws is not None:
-        path = ws / DEFAULT_RELATIVE
+        path = default_license_path(ws)
     else:
         raise LicenseMissingError(instructions(None))
     check_license(path)

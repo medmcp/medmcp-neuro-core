@@ -27,8 +27,8 @@ import time
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from medmcp_neuro_core import __version__
-from medmcp_neuro_core.tools._neuro import nii_stem, require_image
+from medmcp_neuro_core import __version__, _outputs
+from medmcp_neuro_core.tools._neuro import STACK, nii_stem, require_image, sidecar
 from medmcp_neuro_core.tools.freesurfer._env import freesurfer_env, freesurfer_home
 from medmcp_neuro_core.tools.freesurfer._license import find_license
 from medmcp_neuro_core.tools.freesurfer._workspace import resolve_inside, workspace_root
@@ -81,7 +81,13 @@ _SIDECAR_NUMERIC = (
     "MagneticFieldStrength",
 )
 _SIDECAR_TEXT = ("SeriesDescription", "ProtocolName", "ScanningSequence", "PulseSequenceType")
+# Earlier averages, left out when a folder is searched (``_average`` from before
+# MedMCP's file convention).
 _AVERAGE_MARKERS = ("desc-average", "_average")
+#: The ``desc-`` of the average, and of the per-scan transforms of each engine.
+DESC = "average"
+DESC_FREESURFER = "robusttemplate"
+DESC_ANTS = "ants"
 _MAX_LINES = 5
 _MAX_CHARS = 120
 
@@ -118,16 +124,19 @@ def _stem_tokens(path: Path) -> list[str]:
     return [t for t in nii_stem(path).split("_") if t]
 
 
-def default_output_name(first: Path) -> str:
-    """``<first stem without the repeat marker>`` + ``desc-average`` / ``_average``.
-
-    BIDS names keep their suffix last (``sub-01_ses-1_desc-average_T1w.nii.gz``);
-    other names get ``_average`` appended (``OAS2_0001_MR1_anon_average.nii.gz``).
-    """
+def _group_source(first: Path) -> Path:
+    """The group's name as a source file: the first scan without its repeat marker."""
     tokens = [t for t in _stem_tokens(first) if not _REPEAT_TOKEN.match(t)]
-    bids = len(tokens) > 1 and "-" not in tokens[-1] and any("-" in t for t in tokens[:-1])
-    tokens = [*tokens[:-1], "desc-average", tokens[-1]] if bids else [*tokens, "average"]
-    return "_".join(tokens) + ".nii.gz"
+    return first.with_name("_".join(tokens or [nii_stem(first)]) + ".nii.gz")
+
+
+def default_output_name(first: Path) -> str:
+    """``<first stem without the repeat marker>_desc-average.nii.gz`` (MedMCP's convention).
+
+    ``sub-01_ses-1_run-01_T1w`` → ``sub-01_ses-1_T1w_desc-average.nii.gz``,
+    ``OAS2_0001_MR1_mpr-1_anon`` → ``OAS2_0001_MR1_anon_desc-average.nii.gz``.
+    """
+    return _outputs.derived_name(_group_source(first), desc=DESC, ext=".nii.gz")
 
 
 def _suffix(path: Path) -> str | None:
@@ -520,6 +529,15 @@ def _targets(
     ws: Path | None,
     register: Register,
 ) -> JsonDict:
+    """Every path a group's average writes (MedMCP's file convention).
+
+    The average beside the first scan (``<stem>_desc-average.nii.gz``), the PNG, log
+    and QC table in ``results/medmcp/neuro-core/<its folders>/``, a transform per scan
+    beside that scan (``<scan>_to-average_desc-<engine>_xfm.lta|.mat``). A named
+    ``output_dir`` takes all of them; a named ``output_path`` is the average itself
+    (its transforms go beside it).
+    """
+    folder = resolve_inside(output_dir, "output_dir", ws) if output_dir else None
     if output_path:
         out = resolve_inside(output_path, "output_path", ws)
         name = out.name
@@ -528,19 +546,38 @@ def _targets(
         elif not name.endswith(".nii.gz"):
             name += ".nii.gz"
         out = out.with_name(name)
+        out.parent.mkdir(parents=True, exist_ok=True)
     else:
-        folder = resolve_inside(output_dir, "output_dir", ws) if output_dir else group[0].parent
-        out = folder / default_output_name(group[0])
-    stem = nii_stem(out)
+        out = _outputs.derived_path(
+            _group_source(group[0]), desc=DESC, ext=".nii.gz", output_dir=folder
+        )
+
+    def result(what: str, ext: str) -> Path:
+        return _outputs.result_path(STACK, what, ext, source=out, output_dir=folder)
+
     targets: JsonDict = {
         "image": out,
-        "png": out.with_name(stem + ".png"),
-        "json": out.with_name(stem + "_log.json"),
-        "csv": out.with_name(stem + "_qc.csv"),
+        "png": result("snapshot", ".png"),
+        "json": result("log", ".json"),
+        "csv": result("qc", ".csv"),
         "transforms": {},
     }
     if register == "rigid":
-        targets["transforms"] = {str(p): out.with_name(f"{stem}_from-{nii_stem(p)}") for p in group}
+        xfm_dir = folder if folder is not None else (out.parent if output_path else None)
+        targets["transforms"] = {
+            str(p): {
+                ext: _outputs.derived_path(
+                    p,
+                    desc=desc,
+                    suffix="xfm",
+                    entities={"to": "average"},
+                    ext=f".{ext}",
+                    output_dir=xfm_dir,
+                )
+                for ext, desc in (("lta", DESC_FREESURFER), ("mat", DESC_ANTS))
+            }
+            for p in group
+        }
     return targets
 
 
@@ -581,9 +618,14 @@ def average_repeats(
     scan's mean brightness first. Never overwrites inputs or existing outputs unless
     ``overwrite=True``. Takes seconds for "none", minutes for "rigid".
 
-    Writes per group: the average (``.nii.gz``, float32; header of the first scan for
-    "none"), a PNG of three slices, ``<name>_log.json`` (inputs, method, QC, excluded
-    scans) and ``<name>_qc.csv``; for "rigid" also one transform per scan.
+    Writes per group (MedMCP's file convention), each file with a ``.json`` sidecar:
+    the average beside the first scan, ``<stem>_desc-average.nii.gz`` (float32; header
+    of the first scan for "none"; ``<stem>`` is the first scan's name without its
+    repeat marker); in ``<workspace>/results/medmcp/neuro-core/<its folders>/`` a PNG
+    of three slices (``<stem>_desc-average_snapshot.png``), ``..._log.json`` (inputs,
+    method, QC, excluded scans) and ``..._qc.csv``; for "rigid" also one transform per
+    scan beside it (``<scan>_to-average_desc-robusttemplate_xfm.lta``, or
+    ``..._desc-ants_xfm.mat`` from the ANTsPy fallback).
 
     Args:
         input_paths: The repeats of one session (absolute NIfTI paths).
@@ -592,10 +634,11 @@ def average_repeats(
         pattern: Glob for ``folder``, e.g. ``"*mpr-*.nii.gz"`` or ``"*_T1w.nii.gz"``.
         groups: Instead: several sessions at once, one list of paths per session.
         register: ``"none"`` (plain mean, same grid only) or ``"rigid"``.
-        output_path: The averaged image (one group only). Default: next to the
-            first scan, named after it without the repeat marker plus
-            ``desc-average`` (BIDS) or ``_average``.
-        output_dir: Folder for the outputs instead of the first scan's folder.
+        output_path: A file name the user asked for the averaged image (one group
+            only); used as given (``.nii.gz`` added if missing). Default: beside the
+            first scan, as above.
+        output_dir: A folder the user asked for: every output goes into it as is,
+            with the names above. Leave empty for the default places above.
         exclude: Scans to leave out (e.g. one flagged as moved): a file name, a path
             or the repeat marker the result names it by (``run-02``, ``mpr-3``). An
             entry that matches no scan is an error.
@@ -620,8 +663,8 @@ def average_repeats(
     for g in kept:
         t = _targets(g, output_path, output_dir, ws, register)
         files = [t["image"], t["png"], t["json"], t["csv"]]
-        trans = cast("dict[str, Path]", t["transforms"])
-        files += [Path(f"{b}{ext}") for b in trans.values() for ext in (".lta", ".mat")]
+        trans = cast("dict[str, dict[str, Path]]", t["transforms"])
+        files += [f for per_scan in trans.values() for f in per_scan.values()]
         clash = [str(f) for f in files if f in g]
         if clash:
             raise ValueError(f"The output would overwrite an input: {', '.join(clash)}")
@@ -782,7 +825,7 @@ def _average_group(
     # ── average ───────────────────────────────────────────────────────────────
     out_image = cast("Path", targets["image"])
     out_image.parent.mkdir(parents=True, exist_ok=True)
-    trans_targets = cast("dict[str, Path]", targets["transforms"])
+    trans_targets = cast("dict[str, dict[str, Path]]", targets["transforms"])
     written: list[str] = []
     engine = "plain voxel-wise mean (no interpolation)"
     command: list[str] | None = None
@@ -804,7 +847,7 @@ def _average_group(
                 why_not_fs = "no usable FreeSurfer licence"
                 warnings.append(str(exc))
         if licence is not None:
-            ltas = [Path(str(trans_targets[str(p)]) + ".lta") for p in group]
+            ltas = [trans_targets[str(p)]["lta"] for p in group]
             command = [
                 str(fs_bin),
                 "--mov",
@@ -849,7 +892,7 @@ def _average_group(
         if not written:
             if not _ants_available():
                 raise RuntimeError(f"register='rigid' needs FreeSurfer or ANTsPy ({why_not_fs}).")
-            mats = [Path(str(trans_targets[str(p)]) + ".mat") for p in group]
+            mats = [trans_targets[str(p)]["mat"] for p in group]
             with tempfile.TemporaryDirectory() as tmp:
                 warped = [str(Path(tmp) / f"scan{i}.nii.gz") for i in range(len(group))]
                 _run_worker(
@@ -961,12 +1004,33 @@ def _average_group(
         writer.writerows(qc_rows)
     written.append(str(csv_path))
 
+    params: JsonDict = {
+        "register": register,
+        "engine": engine,
+        "normalise_intensity": normalise,
+        "excluded": [str(p) for p in excluded],
+    }
+    sources = [str(p) for p in group]
+    # Which scan each transform belongs to (its sources are that scan and the average).
+    scan_of = {str(f): str(p) for p in group for f in trans_targets.get(str(p), {}).values()}
+    sidecars: list[str] = []
+    for f in list(written):
+        if f in scan_of:
+            srcs = [scan_of[f], str(out_image)]
+        elif f == str(out_image):
+            srcs = sources
+        else:  # the PNG, the log and the QC table: made from the average and its inputs
+            srcs = [*sources, str(out_image)]
+        sidecars.append(sidecar(Path(f), "average_repeats", srcs, params))
+    written += sidecars
+
     return {
         "status": "averaged",
         "output": str(out_image),
         "png": str(png) if str(png) in written else None,
         "log_json": str(json_path),
         "qc_csv": str(csv_path),
+        "sidecars": sidecars,
         "inputs": [str(p) for p in group],
         "excluded": [str(p) for p in excluded],
         "register": register,

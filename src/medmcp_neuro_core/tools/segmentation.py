@@ -10,7 +10,8 @@ background job; that part runs FreeSurfer's programs and needs the user's
 FreeSurfer licence.
 
 Produces a discrete label map (FreeSurfer ``.mgz``, rendered natively by the
-workspace viewer) plus a per-structure volume CSV derived from FastSurfer's own
+workspace viewer) with its ``_dseg.tsv`` label table beside the input, plus a
+per-structure volume CSV in ``results/medmcp/neuro-core/`` derived from FastSurfer's own
 ``segstats`` (no ``mri_segstats``/FreeSurfer dependency). GPU-accelerated through
 torch (CUDA, or Apple MPS); falls back to CPU when no accelerator is present.
 
@@ -28,13 +29,16 @@ import tempfile
 from pathlib import Path
 from typing import Any, TypedDict
 
+from medmcp_neuro_core import _outputs
 from medmcp_neuro_core.tools._neuro import (
+    STACK,
     Device,
     cuda_unavailable_note,
     find_binary,
     nii_stem,
     require_image,
     resolve_device,
+    sidecar,
 )
 from medmcp_neuro_core.tools.freesurfer import _jobs
 from medmcp_neuro_core.tools.freesurfer import surfaces as _surf
@@ -50,6 +54,9 @@ from medmcp_neuro_core.tools.freesurfer.recon import (
     slot_busy_note,
     watch_startup,
 )
+
+#: The ``desc-`` of FastSurfer's label map, and the start of its volume table's name.
+DESC = "fastsurfer"
 
 # --- input sanity thresholds ---------------------------------------------------
 # FastSurferVINN conforms inputs to ~1mm internally and handles ~0.7-1.0mm native,
@@ -164,6 +171,7 @@ class SegmentResult(TypedDict):
     seg_path: str
     labels_path: str
     volumes_path: str
+    sidecar_paths: list[str]
     input_path: str
     device: str
     warnings: list[str]
@@ -246,7 +254,7 @@ def _parse_aseg_rows(stats_path: Path) -> list[tuple[int, str, float]]:
     Stats data lines are whitespace-separated with the columns described in the
     ``# ColHeaders`` line (Index SegId NVoxels Volume_mm3 StructName ...). Comment
     lines start with '#'. The always-empty corpus-callosum rows (see ``_CC_SEGIDS``)
-    are skipped. The volumes CSV and the labels CSV are both cut from these rows, so
+    are skipped. The volumes CSV and the label table are both cut from these rows, so
     they always name the same structures.
     """
     rows: list[tuple[int, str, float]] = []
@@ -274,22 +282,17 @@ def _parse_aseg_stats(stats_path: Path) -> list[tuple[str, float]]:
 
 
 def _parse_aseg_labels(stats_path: Path) -> list[tuple[int, str]]:
-    """(label id, structure) rows of a .stats file — the labels CSV."""
+    """(label id, structure) rows of a .stats file — the label table."""
     return [(seg_id, name) for seg_id, name, _ in _parse_aseg_rows(stats_path)]
 
 
-def _write_labels_csv(stats_path: Path, destination: Path) -> Path:
-    """Write the label-id -> structure-name table for the segmentation.
+def _write_label_table(stats_path: Path, seg_path: Path) -> Path:
+    """Write ``<seg stem>.tsv`` (``index``, ``name``) beside the label map.
 
-    ``label,structure`` is the TotalSegmentator stack's convention beside a ``_dseg``
-    volume; the workspace viewer reads it to name the labels in its legend and has
-    no label-name table of its own.
+    MedMCP's label-table convention (BIDS ``_dseg.tsv``); the workspace viewer reads
+    it to name the labels in its legend.
     """
-    with open(destination, "w", newline="") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(["label", "structure"])
-        writer.writerows(_parse_aseg_labels(stats_path))
-    return destination
+    return _outputs.write_label_table(seg_path, dict(_parse_aseg_labels(stats_path)))
 
 
 def _parse_measure(stats_path: Path, short_name: str) -> float | None:
@@ -516,15 +519,19 @@ def segment_brain(
     and the other subcortical volumes. No FreeSurfer license is required. Accepts
     full-head or skull-stripped T1w images; skull stripping is not required first.
 
-    Outputs a discrete label map (``.mgz``) and a per-structure volume CSV. Call
-    list_brain_segmentation_labels() to see the structures and CSV column names.
+    Outputs (MedMCP's file convention), each with a ``.json`` sidecar:
+        - ``<stem>_desc-fastsurfer_dseg.mgz`` beside the input: the label map, with
+          ``<stem>_desc-fastsurfer_dseg.tsv`` (``index``, ``name``) naming its labels.
+        - ``<workspace>/results/medmcp/neuro-core/<the input's folders>/
+          <stem>_desc-fastsurfer_volumes.csv``: one volume per structure.
+    Call list_brain_segmentation_labels() to see the structures and CSV column names.
 
     With ``surfaces=True`` it also starts FastSurfer's surface pipeline (cortical
     surfaces, cortical thickness and area per region, eTIV) as a background job of
     15 to 30 minutes; follow it with recon_all_status and read the results with
     freesurfer_stats. That part runs FreeSurfer's programs and needs the user's
     FreeSurfer licence (free registration), by default at
-    ``<workspace>/.medmcp/licenses/freesurfer.txt``. The tool checks it (exists,
+    ``<workspace>/.medmcp-workspace/licenses/freesurfer.txt``. The tool checks it (exists,
     readable, shaped like a licence); when it cannot be used the segmentation still
     runs and ``surfaces.status`` is ``licence_required`` or ``licence_invalid`` with
     what to do. Pass the licence path as it is: never copy, move, chmod, open or print
@@ -535,7 +542,7 @@ def segment_brain(
     ``waiting_for_job_slot`` with the running job and the call to make later. If
     MedMCP itself answers "MedMCP did not start the background job: ... already
     running", the slot is busy too (maybe with another stack's job) and the
-    segmentation outputs are already written to ``output_dir``: that is NOT a
+    segmentation outputs are already written: that is NOT a
     licence problem; wait for the job to finish and make the same call again.
 
     The input is sanity-checked first (see _check_input): a filename that names a
@@ -545,20 +552,23 @@ def segment_brain(
 
     Args:
         input_path: Absolute path to the input NIfTI file (.nii or .nii.gz).
-        output_dir: Directory for outputs. Defaults to input_path's directory.
+        output_dir: A folder the user asked for: every output goes into it as is, with
+            the names above. Leave empty for the default places above.
         device: 'auto' (default; cuda > mps > cpu), or force 'cuda' / 'mps' / 'cpu'.
         threads: CPU threads for pre/post-processing. Default 4.
         force: Run even when the input resolution is outside FastSurfer's supported
             range (otherwise such inputs raise ValueError). Default False.
         surfaces: Also run FastSurfer's surface pipeline (licence needed, 15 to 30
-            minutes, background job). Results go to ``<output_dir>/fastsurfer/<subject>/``.
-            Default False.
+            minutes, background job). FastSurfer's subject folder (its own layout) is
+            ``<output_dir>/fastsurfer/<subject>/``, or without output_dir
+            ``<workspace>/results/medmcp/neuro-core/<the input's folders>/fastsurfer/
+            <subject>/``. Default False.
         license_path: The FreeSurfer licence file for ``surfaces=True``, if not at the
             default location. Must be inside the workspace; pass the path as it is.
 
     Returns:
-        SegmentResult with paths to the segmentation label map and volume CSV, plus
-        any non-fatal input warnings.
+        SegmentResult with every path written (``seg_path``, ``labels_path`` the label
+        table, ``volumes_path``, ``sidecar_paths``), plus any non-fatal input warnings.
 
     Raises:
         FileNotFoundError: If input_path does not exist.
@@ -595,21 +605,25 @@ def segment_brain(
     binary = _find_fastsurfer()
     resolved_device = resolve_device(device)
 
-    out_dir = output_dir if output_dir is not None else input_path.parent
-    out_dir.mkdir(parents=True, exist_ok=True)
     stem = nii_stem(input_path)
-    seg_path = out_dir / f"{stem}_dseg.mgz"
-    labels_path = out_dir / f"{stem}_labels.csv"
-    volumes_path = out_dir / f"{stem}_volumes.csv"
+    seg_path = _outputs.derived_path(
+        input_path, desc=DESC, suffix="dseg", ext=".mgz", output_dir=output_dir
+    )
+    volumes_path = _outputs.result_path(
+        STACK, f"desc-{DESC}_volumes", ".csv", source=input_path, output_dir=output_dir
+    )
+    params: dict[str, object] = {"device": resolved_device, "threads": threads, "force": force}
 
     if surf_request is not None:
         stats_path = _segment_into_subject(surf_request, binary, resolved_device, seg_path)
-        _write_volume_tables(stats_path, volumes_path, labels_path)
+        labels_path = _write_volume_tables(stats_path, volumes_path, seg_path)
+        sidecars = _sidecars(seg_path, volumes_path, input_path, params)
         surf_info, medmcp_job = _start_surfaces(surf_request)
         return _segment_result(
             seg_path,
             labels_path,
             volumes_path,
+            sidecars,
             input_path,
             resolved_device,
             warnings,
@@ -672,15 +686,37 @@ def segment_brain(
                 flush=True,
             )
 
-        _write_volume_tables(stats_path, volumes_path, labels_path)
+        labels_path = _write_volume_tables(stats_path, volumes_path, seg_path)
 
+    sidecars = _sidecars(seg_path, volumes_path, input_path, params)
     return _segment_result(
-        seg_path, labels_path, volumes_path, input_path, resolved_device, warnings, surf_info, None
+        seg_path,
+        labels_path,
+        volumes_path,
+        sidecars,
+        input_path,
+        resolved_device,
+        warnings,
+        surf_info,
+        None,
     )
 
 
-def _write_volume_tables(stats_path: Path, volumes_path: Path, labels_path: Path) -> None:
-    """The volumes CSV and the labels CSV, from FastSurfer's own stats file."""
+def _sidecars(
+    seg_path: Path, volumes_path: Path, input_path: Path, params: dict[str, object]
+) -> list[str]:
+    """The sidecars of the label map (its label table included) and the volume CSV."""
+    return [
+        sidecar(seg_path, "segment_brain", [input_path], {"method": "FastSurferVINN", **params}),
+        sidecar(volumes_path, "segment_brain", [input_path, seg_path], params),
+    ]
+
+
+def _write_volume_tables(stats_path: Path, volumes_path: Path, seg_path: Path) -> Path:
+    """The volumes CSV and the label map's ``.tsv``, from FastSurfer's own stats file.
+
+    Returns the label table's path.
+    """
     # Volume CSV from FastSurfer's own stats (no FreeSurfer mri_segstats). Append
     # BrainSegVol (total brain-segmentation volume) as a final row: it's a derived
     # whole-brain measure FastSurfer computes license-free, useful for normalising
@@ -694,7 +730,7 @@ def _write_volume_tables(stats_path: Path, volumes_path: Path, labels_path: Path
         writer.writerows(structure_rows)
         if brain_seg_vol is not None:
             writer.writerow(["BrainSegVol", brain_seg_vol])
-    _write_labels_csv(stats_path, labels_path)
+    return _write_label_table(stats_path, seg_path)
 
 
 def _segment_into_subject(
@@ -767,6 +803,7 @@ def _segment_result(
     seg_path: Path,
     labels_path: Path,
     volumes_path: Path,
+    sidecar_paths: list[str],
     input_path: Path,
     device: str,
     warnings: list[str],
@@ -777,6 +814,7 @@ def _segment_result(
         "seg_path": str(seg_path),
         "labels_path": str(labels_path),
         "volumes_path": str(volumes_path),
+        "sidecar_paths": sidecar_paths,
         "input_path": str(input_path),
         "device": device,
         "warnings": warnings,

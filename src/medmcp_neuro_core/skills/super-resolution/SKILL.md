@@ -71,9 +71,10 @@ asks for speed over quality, and say the result is a preview.
 
 ## Output
 
-- `{stem}_eclare.nii.gz` or `{stem}_smore.nii.gz` in `output_dir` (default: next to
-  the input), e.g. `sub-01_FLAIR.nii.gz` → `sub-01_FLAIR_eclare.nii.gz`. A `.nii` input
-  gives a `.nii` output.
+- `{stem}_desc-eclare.nii.gz` or `{stem}_desc-smore.nii.gz` beside the input (or in an
+  `output_dir` the user names), e.g. `sub-01_FLAIR.nii.gz` →
+  `sub-01_FLAIR_desc-eclare.nii.gz`, with a `.json` sidecar recording the method and
+  settings. A `.nii` input gives a `.nii` output.
 - The through-plane spacing becomes the finest in-plane spacing. In-plane size and
   spacing are unchanged. The affine is updated, so the output stays aligned with
   the input in world space and overlays on it directly.

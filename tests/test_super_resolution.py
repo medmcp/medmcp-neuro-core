@@ -1,5 +1,6 @@
 """Tests for the ECLARE/SMORE-backed super_resolve tool (upstream CLIs mocked)."""
 
+import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -166,10 +167,10 @@ def test_auto_resolves_to_cuda_gpu0(tmp_path: Path) -> None:
 
 
 def test_eclare_output_naming_and_geometry(tmp_path: Path) -> None:
-    """Output is {stem}_eclare.nii.gz beside the input, with geometry read back."""
+    """Output is {stem}_desc-eclare.nii.gz beside the input, with geometry read back."""
     inp = _write_nifti(tmp_path / "sub-01_FLAIR.nii.gz")
     result, mock_run = _run(inp)
-    assert result["output_path"] == str(tmp_path / "sub-01_FLAIR_eclare.nii.gz")
+    assert result["output_path"] == str(tmp_path / "sub-01_FLAIR_desc-eclare.nii.gz")
     assert Path(result["output_path"]).exists()
     assert result["input_voxel_size_mm"] == [1.0, 1.0, 4.0]
     assert result["output_voxel_size_mm"] == [1.0, 1.0, 1.0]
@@ -178,18 +179,24 @@ def test_eclare_output_naming_and_geometry(tmp_path: Path) -> None:
     assert result["through_plane_axis"] == 2
     assert result["n_patches"] == 1_000_000
     assert mock_run.call_count == 1
-    # The temporary work directory is cleaned up.
+    # The temporary work directory is cleaned up; the output has its sidecar.
     assert sorted(p.name for p in tmp_path.iterdir()) == [
         "sub-01_FLAIR.nii.gz",
-        "sub-01_FLAIR_eclare.nii.gz",
+        "sub-01_FLAIR_desc-eclare.json",
+        "sub-01_FLAIR_desc-eclare.nii.gz",
     ]
+    assert result["sidecar_path"] == str(tmp_path / "sub-01_FLAIR_desc-eclare.json")
+    side = json.loads(Path(str(result["sidecar_path"])).read_text())
+    assert side["GeneratedBy"][0]["Tool"] == "super_resolve"
+    assert side["Parameters"]["method"] == "eclare"
+    assert side["Parameters"]["n_patches"] == 1_000_000
 
 
 def test_eclare_uncompressed_input_keeps_extension(tmp_path: Path) -> None:
     """A .nii input yields a .nii output (upstream keeps the extension)."""
     inp = _write_nifti(tmp_path / "scan.nii")
     result, _ = _run(inp)
-    assert result["output_path"] == str(tmp_path / "scan_eclare.nii")
+    assert result["output_path"] == str(tmp_path / "scan_desc-eclare.nii")
 
 
 def test_eclare_output_dir(tmp_path: Path) -> None:
@@ -197,7 +204,7 @@ def test_eclare_output_dir(tmp_path: Path) -> None:
     inp = _write_nifti(tmp_path / "x.nii.gz")
     out = tmp_path / "sr"
     result, _ = _run(inp, output_dir=out)
-    assert Path(result["output_path"]).parent == out
+    assert result["output_path"] == str(out / "x_desc-eclare.nii.gz")
 
 
 def test_eclare_slice_thickness_is_relative_to_inplane(tmp_path: Path) -> None:
@@ -230,7 +237,7 @@ def test_smore_runs_train_then_test(tmp_path: Path) -> None:
     assert Path(test[0]).name == "smore-test"
     assert _arg(train, "--slice-thickness") == "4"  # SMORE takes mm
     assert _arg(train, "--weight-dir") == _arg(test, "--weight-dir")
-    assert result["output_path"] == str(tmp_path / "sub-01_T2w_smore.nii.gz")
+    assert result["output_path"] == str(tmp_path / "sub-01_T2w_desc-smore.nii.gz")
     assert result["n_patches"] == 832_000
 
 

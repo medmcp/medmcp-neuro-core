@@ -7,8 +7,12 @@ segment_brain therefore runs the segmentation as always, into a FastSurfer subje
 folder, and hands the surfaces to a background job:
 
 1. ``<output_dir>/fastsurfer/<subject>/`` is the subject folder (``--sd`` /
-   ``--sid``). The tool runs FastSurfer's segmentation there (``--seg_only``, with
-   the corpus-callosum module that recon-surf requires; CerebNet and HypVINN off).
+   ``--sid``); without an output_dir, ``<output_dir>`` is the input's case folder in
+   the results, ``<workspace>/results/medmcp/neuro-core/<the input's folders>/``
+   (:func:`default_output_dir`). FastSurfer fixes the subject folder's inside, so it
+   is left as FastSurfer writes it (an exception to MedMCP's file convention). The
+   tool runs FastSurfer's segmentation there (``--seg_only``, with the
+   corpus-callosum module that recon-surf requires; CerebNet and HypVINN off).
 2. The job (``medmcp-neuro-core-job call segment_brain <the same arguments>``)
    validates the call exactly as the tool does, runs the segmentation itself if it
    is not there yet (a job started by hand), then ``run_fastsurfer.sh --surf_only``
@@ -22,6 +26,8 @@ recon-all steps FastSurfer calls are the classic ones (``FS_V8_XOPTS=0``).
 from pathlib import Path
 from typing import Any
 
+from medmcp_neuro_core import _outputs
+from medmcp_neuro_core.tools._neuro import STACK
 from medmcp_neuro_core.tools.freesurfer import _jobs
 from medmcp_neuro_core.tools.freesurfer._inputs import check_subject_id, default_subject_id
 from medmcp_neuro_core.tools.freesurfer._license import find_license
@@ -37,6 +43,19 @@ TIME_NOTE = (
     "with 8 threads (longer with fewer); the segmentation before it takes about a "
     "minute on a GPU."
 )
+
+
+def default_output_dir(t1: Path, workspace: Path | None) -> Path:
+    """The folder that holds ``fastsurfer/<subject>/`` when the user named none.
+
+    ``<workspace>/results/medmcp/neuro-core/<the T1's folders>/``: a case's results go
+    under its source's folders (MedMCP's file convention), so two cases whose T1s
+    share a file name (and so a subject name) never meet in one subjects folder. A
+    FreeSurfer subjects folder is never put beside the input: FreeSurfer adds its own
+    files to a subjects folder (``fsaverage``), which a data folder must not get.
+    """
+    # Not created here: nothing is written before the call is known to be valid.
+    return _outputs.results_root(workspace) / STACK / _outputs.case_folder(t1, workspace)
 
 
 def surfaces_started(subject_dir: Path) -> bool:
@@ -82,7 +101,11 @@ def prepare_surfaces(
     """
     ws = workspace_root()
     t1 = resolve_inside(input_path, "input_path", ws)
-    out = resolve_inside(output_dir, "output_dir", ws) if output_dir is not None else t1.parent
+    out = (
+        resolve_inside(output_dir, "output_dir", ws)
+        if output_dir is not None
+        else default_output_dir(t1, ws)
+    )
     subjects_dir = out / SUBJECTS_FOLDER
     sid = check_subject_id(default_subject_id(t1))
     subject_dir = subjects_dir / sid

@@ -32,11 +32,12 @@ from collections import deque
 from pathlib import Path
 from typing import Literal, TypedDict
 
+from medmcp_neuro_core import _outputs
 from medmcp_neuro_core.tools._neuro import (
     cuda_unavailable_note,
     detect_devices,
     find_binary,
-    nii_stem,
+    sidecar,
 )
 
 SRMethod = Literal["eclare", "smore"]
@@ -64,6 +65,7 @@ class SuperResolveResult(TypedDict):
     """Super-resolution result (``output_path`` is ``None`` when skipped)."""
 
     output_path: str | None
+    sidecar_path: str | None
     input_path: str
     method: str
     device: str
@@ -353,9 +355,10 @@ def super_resolve(
     voxel spacing) is resampled to the finest in-plane spacing; in-plane is unchanged.
     Inputs that are already (near-)isotropic are skipped with a warning instead of run.
 
-    Output is written to ``output_dir`` (defaults to the input's directory) as
-    ``{stem}_eclare.nii.gz`` or ``{stem}_smore.nii.gz`` (``.nii`` for ``.nii`` input),
-    e.g. ``sub-01_FLAIR.nii.gz`` -> ``sub-01_FLAIR_eclare.nii.gz``.
+    Output is written beside the input (MedMCP's file convention) as
+    ``{stem}_desc-eclare.nii.gz`` or ``{stem}_desc-smore.nii.gz`` (``.nii`` for ``.nii``
+    input), e.g. ``sub-01_FLAIR.nii.gz`` -> ``sub-01_FLAIR_desc-eclare.nii.gz``, with a
+    ``.json`` sidecar saying what made it.
 
     Args:
         input_path: Absolute path to a 3-D NIfTI (.nii or .nii.gz) with one coarse
@@ -363,7 +366,8 @@ def super_resolve(
         method: ``"eclare"`` (default; newer, estimates the slice profile from the
             image, tolerates anisotropic in-plane resolution) or ``"smore"`` (SMORE v4,
             the predecessor; requires isotropic in-plane resolution).
-        output_dir: Directory for the output. Defaults to ``input_path.parent``.
+        output_dir: A folder the user asked for; used as given, the file keeps its
+            name. Leave empty to write beside the input.
         device: ``"auto"`` (default; the CUDA GPU), ``"cuda"``, or ``"cpu"`` (many
             hours — must be requested explicitly). Apple MPS is not supported upstream.
         slice_thickness_mm: Acquired slice thickness in mm, if known (often differs
@@ -405,6 +409,7 @@ def super_resolve(
         )
         return {
             "output_path": None,
+            "sidecar_path": None,
             "input_path": str(input_path),
             "method": method,
             "device": "none",
@@ -426,10 +431,9 @@ def super_resolve(
         print(f"[medmcp-neuro-core] super_resolve: WARNING: {warning}", file=sys.stderr)
     gpu_id = "0" if resolved == "cuda" else "-1"  # upstream: -1 = CPU
 
-    out_dir = output_dir if output_dir is not None else input_path.parent
-    out_dir.mkdir(parents=True, exist_ok=True)
     ext = _nii_ext(input_path)
-    final_path = out_dir / f"{nii_stem(input_path)}_{method}{ext}"
+    final_path = _outputs.derived_path(input_path, desc=method, ext=ext, output_dir=output_dir)
+    out_dir = final_path.parent
 
     # Work beside the output (same filesystem, so the final move is a rename, and the
     # weights/intermediates of a large volume never fill /tmp).
@@ -461,8 +465,20 @@ def super_resolve(
 
     out_shape, out_zooms = _read_geometry(final_path)
     runtime = round(time.monotonic() - start, 1)
+    side = sidecar(
+        final_path,
+        "super_resolve",
+        [input_path],
+        {
+            "method": method,
+            "device": resolved,
+            "slice_thickness_mm": slice_thickness_mm,
+            "n_patches": effective_patches,
+        },
+    )
     return {
         "output_path": str(final_path),
+        "sidecar_path": side,
         "input_path": str(input_path),
         "method": method,
         "device": resolved,

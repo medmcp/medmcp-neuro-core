@@ -86,7 +86,7 @@ def test_output_written_to_output_dir(tmp_path: Path) -> None:
     out_dir = tmp_path / "stripped"
     with patch(_SUBPROCESS_RUN, side_effect=_mock_subprocess_run):
         result = skull_strip(inp, output_dir=out_dir)
-    assert Path(result["brain_path"]).parent == out_dir
+    assert result["brain_path"] == str(out_dir / "brain_desc-hdbet.nii.gz")
     assert out_dir.exists()
 
 
@@ -161,9 +161,42 @@ def test_return_keys(tmp_path: Path) -> None:
 
 
 def test_return_paths_naming(tmp_path: Path) -> None:
-    """brain_path uses _skullstripped suffix."""
+    """brain_path is <stem>_desc-hdbet.nii.gz beside the input, with its sidecar."""
     result, _ = _run_with_mock(tmp_path, filename="sub-01_T1w.nii.gz")
-    assert str(result["brain_path"]).endswith("sub-01_T1w_skullstripped.nii.gz")
+    assert result["brain_path"] == str(tmp_path / "sub-01_T1w_desc-hdbet.nii.gz")
+    assert result["sidecar_path"] == str(tmp_path / "sub-01_T1w_desc-hdbet.json")
+    side = json.loads((tmp_path / "sub-01_T1w_desc-hdbet.json").read_text())
+    assert side["GeneratedBy"][0] == {
+        "Name": "medmcp-neuro-core",
+        "Tool": "skull_strip",
+        "Version": side["GeneratedBy"][0]["Version"],
+    }
+    assert side["Sources"] == [str(tmp_path / "sub-01_T1w.nii.gz")]
+    assert side["Parameters"] == {
+        "method": "HD-BET",
+        "device": "cpu",
+        "test_time_augmentation": False,
+    }
+
+
+def test_uncompressed_input_gives_compressed_output(tmp_path: Path) -> None:
+    """HD-BET writes .nii.gz, whatever the input's extension."""
+    result, _ = _run_with_mock(tmp_path, filename="scan.nii")
+    assert result["brain_path"] == str(tmp_path / "scan_desc-hdbet.nii.gz")
+
+
+def test_source_folder_outside_the_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source outside the workspace: derivatives go to results/medmcp/derived/."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setenv("MEDMCP_WORKSPACE", str(ws))
+    (tmp_path / "data").mkdir()
+    result, _ = _run_with_mock(tmp_path / "data", filename="sub-01_T1w.nii.gz")
+    rel = (tmp_path / "data").resolve().relative_to("/")
+    expected = ws / "results" / "medmcp" / "derived" / rel / "sub-01_T1w_desc-hdbet.nii.gz"
+    assert result["brain_path"] == str(expected)
 
 
 def test_render_contains_next_action(tmp_path: Path) -> None:
