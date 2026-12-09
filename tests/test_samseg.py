@@ -320,3 +320,36 @@ def test_stats_reader_and_unfinished_run(workspace: Path, tmp_path: Path) -> Non
     (workspace / "empty").mkdir()
     with pytest.raises(FileNotFoundError, match="not finished"):
         samseg_stats(str(workspace / "empty"))
+
+
+def test_default_place_and_stats_follow_the_convention(workspace: Path, fake_samseg: Path) -> None:
+    """Without output_dir the run lies in the results; its tables beside it, with sidecars."""
+    t1 = _scan(workspace, "p3_T1w.nii.gz")
+    (workspace / "ds" / "sub-03").mkdir(parents=True)
+    t1 = t1.rename(workspace / "ds" / "sub-03" / t1.name)
+    req = prepare_samseg([str(t1)], threads=1)
+    subjects = workspace / "results" / "medmcp" / "neuro-core" / "ds" / "sub-03" / "samseg"
+    assert req["subject_dir"] == str(subjects / "p3_T1w")
+    proc = _job("run_samseg", {"input_paths": [str(t1)], "threads": 1})
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    stats = samseg_stats(req["subject_dir"])
+    assert stats["volumes_csv"] == str(subjects / "p3_T1w_samseg_volumes.csv")
+    assert stats["summary_csv"] == str(subjects / "p3_T1w_samseg_summary.csv")
+    assert stats["sidecar_paths"] == [
+        str(subjects / "p3_T1w_samseg_volumes.json"),
+        str(subjects / "p3_T1w_samseg_summary.json"),
+    ]
+    side = json.loads((subjects / "p3_T1w_samseg_summary.json").read_text())
+    assert side["GeneratedBy"][0]["Tool"] == "samseg_stats"
+    assert side["Sources"] == [str(subjects / "p3_T1w" / "samseg.stats")]
+
+
+def test_stats_of_a_run_outside_the_results(workspace: Path, fake_samseg: Path) -> None:
+    """A run in a folder the user named: its tables go to the results, under its folders."""
+    t1 = _scan(workspace, "p4_T1w.nii.gz")
+    args = {"input_paths": [str(t1)], "output_dir": str(workspace / "mine"), "threads": 1}
+    proc = _job("run_samseg", args)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    stats = samseg_stats(str(workspace / "mine" / "p4_T1w"))
+    results = workspace / "results" / "medmcp" / "neuro-core" / "mine"
+    assert stats["volumes_csv"] == str(results / "p4_T1w_samseg_volumes.csv")

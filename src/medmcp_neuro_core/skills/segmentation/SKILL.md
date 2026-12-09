@@ -84,7 +84,7 @@ Pick one path before starting and say which:
 Before planning anything that needs the licence (`samseg_long`, `run_samseg_long`,
 `run_recon_all`, `segment_brain(surfaces=True)`), call `licence_status()`. It says
 `found`, `missing` or `invalid` and where it looked (by default
-`<workspace>/.medmcp/licenses/freesurfer.txt`), never the content. Do not skip a
+`<workspace>/.medmcp-workspace/licenses/freesurfer.txt`), never the content. Do not skip a
 licence-needing method because you guessed there is no licence, and do not look for
 the file yourself.
 
@@ -96,10 +96,10 @@ Decide before starting: all but the first run in the background, and some need a
 |---|---|---|---|
 | Volumes of subcortical structures or DKT cortical parcels, a label map | `segment_brain(...)` (FastSurfer segmentation) | about 1 min on a GPU | none |
 | The same, or SAMSEG, for **many scans** (a cohort, all sessions) | `segment_brain_batch(output_dir, cases_path=<confirmed selection>, method=...)` | see "Many scans" above, background | only for `samseg_long` |
-| **Intracranial volume** (sbTIV) for head-size normalisation, e.g. hippocampal volume / ICV | `run_samseg([t1w], output_dir)`, then `samseg_stats` | a few minutes CPU, background | none |
-| Segmentation from **several contrasts** or a non-T1 scan (T2w, FLAIR, clinical sequences) | `run_samseg([t1w, flair, ...], output_dir)` | a few minutes, background | none |
-| **MS: brain volumes that lesions do not distort** (lesions not mislabelled as grey matter); not for lesion load, which is LST-AI's (`segment_ms_lesions`, neuro-ms stack) | `run_samseg([t1w, flair], output_dir, lesion=True)` | 15-50 min, background | none |
-| **Brain-volume change over time** (atrophy rate, e.g. MS) | `run_samseg_long([[t1w_1, flair_1], [t1w_2, flair_2]], output_dir, lesion=True)` | about 1 h for 2-3 time points, background | FreeSurfer licence (its registration step) |
+| **Intracranial volume** (sbTIV) for head-size normalisation, e.g. hippocampal volume / ICV | `run_samseg([t1w])`, then `samseg_stats` | a few minutes CPU, background | none |
+| Segmentation from **several contrasts** or a non-T1 scan (T2w, FLAIR, clinical sequences) | `run_samseg([t1w, flair, ...])` | a few minutes, background | none |
+| **MS: brain volumes that lesions do not distort** (lesions not mislabelled as grey matter); not for lesion load, which is LST-AI's (`segment_ms_lesions`, neuro-ms stack) | `run_samseg([t1w, flair], lesion=True)` | 15-50 min, background | none |
+| **Brain-volume change over time** (atrophy rate, e.g. MS) | `run_samseg_long([[t1w_1, flair_1], [t1w_2, flair_2]], lesion=True)` | about 1 h for 2-3 time points, background | FreeSurfer licence (its registration step) |
 | Cortical **thickness**, surface area, surfaces, eTIV, quickly | `segment_brain(..., surfaces=True)` (FastSurfer segmentation + its surface pipeline, recon-surf) | segmentation now, then about **15-30 min** CPU in the background | FreeSurfer licence |
 | The **reference FreeSurfer pipeline** (to match published FreeSurfer studies, or the user asks for FreeSurfer / recon-all) | `run_recon_all(t1_path)` | about **1 h** per scan (8 threads), background | FreeSurfer licence |
 
@@ -143,7 +143,8 @@ Decide before starting: all but the first run in the background, and some need a
   tables go to `results/medmcp/neuro-core/<the T1's folders>/`. FreeSurfer and
   FastSurfer subject folders keep FreeSurfer's own layout and lie, unless the user
   names a folder, under the same results folder: `.../freesurfer/<subject_id>/`
-  (recon-all) and `.../fastsurfer/<scan>/` (FastSurfer surfaces). A folder the user
+  (recon-all) and `.../fastsurfer/<scan>/` (FastSurfer surfaces). SAMSEG runs keep
+  SAMSEG's layout in `.../samseg/<subject_id>/` under the first image's results folder. A folder the user
   names (`output_dir`) is used as given. Always pass on the paths the result gives.
 - **Busy job slot is not a licence problem.** MedMCP runs one background job at a time
   by default and does not queue. When this stack's own run already holds the slot, the
@@ -157,8 +158,9 @@ Decide before starting: all but the first run in the background, and some need a
   arguments, do not retry in a loop.
 - When a SAMSEG run is `done`, `samseg_stats(subject_dir)` reads SAMSEG's own
   volumes: sbTIV and lesion volume per time point, every structure's volume, and two
-  CSVs (`samseg_volumes.csv`: timepoint, structure, volume_mm3;
-  `samseg_summary.csv`: timepoint, sbtiv_mm3, lesion_volume_mm3).
+  CSVs with a `.json` sidecar each, beside the run folder (`<run>_samseg_volumes.csv`:
+  timepoint, structure, volume_mm3; `<run>_samseg_summary.csv`: timepoint, sbtiv_mm3,
+  lesion_volume_mm3).
 - recon-all runs FreeSurfer's classic stream (`recon-all -all -no-v8`); FreeSurfer 8's
   Synth* stream is not in the image. A subject folder is never overwritten: a second
   run needs a new `subject_id` / `output_dir`, and an interrupted run is started again,
@@ -169,7 +171,7 @@ Decide before starting: all but the first run in the background, and some need a
 ## SAMSEG: intracranial volume, lesions, longitudinal change
 
 - **Inputs.** One session's images, the reference first (usually the T1w):
-  `run_samseg([t1w, flair], output_dir)`. SAMSEG co-registers the others to the first
+  `run_samseg([t1w, flair])`. SAMSEG co-registers the others to the first
   itself. It accepts any contrast and resolution and needs no skull stripping (give it
   the full head: sbTIV needs the skull and CSF). Contrast names come from the file
   names (t1w, t2w, flair, pd) or `contrasts=['t1w', 'flair']`; check them in the result.
@@ -185,7 +187,7 @@ Decide before starting: all but the first run in the background, and some need a
   (`segment_ms_lesions` in the neuro-ms stack). Use SAMSEG's lesion mode only so that
   lesions do not distort the tissue volumes and sbTIV; if its `lesion_volume_mm3` is
   reported at all, say that it underestimates.
-- **Longitudinal.** `run_samseg_long(timepoints, output_dir)` with one list per
+- **Longitudinal.** `run_samseg_long(timepoints)` with one list per
   session, in time order, each with the same contrasts in the same order. It
   registers the sessions to an unbiased base and segments them jointly, which makes
   volume change more consistent than separate runs: prefer it to repeated

@@ -24,6 +24,13 @@ The output folder holds SAMSEG's own files: ``seg.mgz`` (labels),
 ``samseg.stats`` / ``sbtiv.stats`` (``# Measure <structure>, <mm3>, mm^3``) and
 ``samseg.csv``; longitudinally one ``tpNNN/`` folder per time point and ``base/``.
 :func:`samseg_stats` reads them back verbatim.
+
+Where it lies follows MedMCP's file convention, as for recon-all: the run's folder
+keeps SAMSEG's own layout; unless the user names a folder it lies in
+``<workspace>/results/medmcp/neuro-core/<the first image's folders>/samseg/``. The
+job records are workspace state (``.medmcp-workspace/jobs/freesurfer/``, see
+:mod:`._jobs`); samseg_stats' tables go to ``results/medmcp/neuro-core/`` with a
+``.json`` sidecar each.
 """
 
 import csv
@@ -32,6 +39,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from medmcp_neuro_core import _outputs
+from medmcp_neuro_core.tools._neuro import STACK, sidecar
 from medmcp_neuro_core.tools.freesurfer import _jobs
 from medmcp_neuro_core.tools.freesurfer._env import freesurfer_env, freesurfer_home
 from medmcp_neuro_core.tools.freesurfer._inputs import (
@@ -197,8 +206,32 @@ def _threads(threads: int) -> tuple[int, list[str]]:
     return threads, []
 
 
-def _output_folder(output_dir: str, subject_id: str | None, first: Path, ws: Path | None) -> Path:
-    out = resolve_inside(output_dir, "output_dir", ws)
+#: The folder SAMSEG runs go into when the user named none, inside the first image's
+#: case folder in the results (see default_subjects_dir).
+SUBJECTS_FOLDER = "samseg"
+
+
+def default_subjects_dir(first: Path, workspace: Path | None) -> Path:
+    """``<workspace>/results/medmcp/neuro-core/<the first image's folders>/samseg``.
+
+    A SAMSEG run's folder keeps SAMSEG's own layout (as a FreeSurfer subject folder
+    does); only where it lies follows MedMCP's file convention: under the first
+    image's folders in the results, so two cases whose images share a file name (and
+    so a default run name) never collide.
+    """
+    return (
+        _outputs.results_root(workspace) / STACK / _outputs.case_folder(first, workspace)
+    ) / SUBJECTS_FOLDER
+
+
+def _output_folder(
+    output_dir: str | None, subject_id: str | None, first: Path, ws: Path | None
+) -> Path:
+    out = (
+        resolve_inside(output_dir, "output_dir", ws)
+        if output_dir is not None and str(output_dir).strip()
+        else default_subjects_dir(first, ws)
+    )
     if out.exists() and not out.is_dir():
         raise ValueError(f"output_dir {out} exists and is not a folder")
     sid = check_subject_id(subject_id.strip() if subject_id else default_subject_id(first))
@@ -213,7 +246,7 @@ def _output_folder(output_dir: str, subject_id: str | None, first: Path, ws: Pat
 
 def prepare_samseg(
     input_paths: list[str],
-    output_dir: str,
+    output_dir: str | None = None,
     contrasts: list[str] | None = None,
     subject_id: str | None = None,
     lesion: bool = False,
@@ -263,7 +296,7 @@ def prepare_samseg(
 
 def prepare_samseg_long(
     timepoints: list[list[str]],
-    output_dir: str,
+    output_dir: str | None = None,
     contrasts: list[str] | None = None,
     subject_id: str | None = None,
     lesion: bool = False,
@@ -619,6 +652,18 @@ def _write_csv(path: Path, header: list[str], rows: list[list[Any]]) -> None:
         writer.writerows(rows)
 
 
+def _stats_folder(run: Path, ws: Path | None) -> Path | None:
+    """Where a run's tables go when the user named no folder (``None``: the default).
+
+    The default is the run folder's own folders under ``results/medmcp/neuro-core/``
+    (MedMCP's file convention for one case's results). A run that already lies there
+    (run_samseg's default) gets its tables beside it instead of under a second
+    ``results/medmcp/neuro-core/`` inside the first.
+    """
+    in_results = (_outputs.results_root(ws) / STACK).resolve()
+    return run.parent if run.resolve().is_relative_to(in_results) else None
+
+
 def samseg_stats(samseg_dir: str, output_dir: str | None = None) -> JsonDict:
     """Read the volumes, intracranial volume (sbTIV) and lesion volume of a finished SAMSEG run.
 
@@ -630,13 +675,21 @@ def samseg_stats(samseg_dir: str, output_dir: str | None = None) -> JsonDict:
     Args:
         samseg_dir: The run's folder (absolute path): ``subject_dir`` of run_samseg or
             run_samseg_long, with the run finished.
-        output_dir: Where to write the CSVs. Default: ``<samseg_dir>/medmcp_stats``.
+        output_dir: A folder the user asked for (in the workspace); used as given.
+            Leave empty for ``<workspace>/results/medmcp/neuro-core/<the run folder's
+            folders>/``, or, for a run that is already in the results (run_samseg's
+            default), the folder the run lies in.
+
+    The files are named after the run (``<run>_samseg_volumes.csv``,
+    ``<run>_samseg_summary.csv``), each with a ``.json`` sidecar (MedMCP's file
+    convention). The run's folder itself is not touched.
 
     Returns:
         ``volumes_csv`` (timepoint, structure, volume_mm3) and ``summary_csv``
-        (timepoint, sbtiv_mm3, lesion_volume_mm3), ``timepoints`` with each time
-        point's sbTIV and lesion volume, and ``volumes_mm3`` with every structure's
-        volume (for a longitudinal run, per time point).
+        (timepoint, sbtiv_mm3, lesion_volume_mm3), their ``sidecar_paths``,
+        ``timepoints`` with each time point's sbTIV and lesion volume, and
+        ``volumes_mm3`` with every structure's volume (for a longitudinal run, per time
+        point).
     """
     ws = workspace_root()
     run = resolve_inside(samseg_dir, "samseg_dir", ws)
@@ -651,8 +704,8 @@ def samseg_stats(samseg_dir: str, output_dir: str | None = None) -> JsonDict:
             f"{run} has no {'samseg.stats' if not files else ', '.join(missing)}: SAMSEG has "
             "not finished here (check recon_all_status), or it is not a SAMSEG output folder."
         )
-    out = resolve_inside(output_dir, "output_dir", ws) if output_dir else run / "medmcp_stats"
-    out.mkdir(parents=True, exist_ok=True)
+    out_dir = resolve_inside(output_dir, "output_dir", ws) if output_dir else None
+    folder = out_dir if out_dir is not None else _stats_folder(run, ws)
 
     volume_rows: list[list[Any]] = []
     summary_rows: list[list[Any]] = []
@@ -676,10 +729,19 @@ def samseg_stats(samseg_dir: str, output_dir: str | None = None) -> JsonDict:
             }
         )
         volumes[label] = {n: v for n, v, u in measures if n != SBTIV_MEASURE and u == "mm^3"}
-    volumes_csv = out / "samseg_volumes.csv"
+    volumes_csv = _outputs.result_path(
+        STACK, "samseg_volumes", ".csv", source=run, output_dir=folder
+    )
     _write_csv(volumes_csv, ["timepoint", "structure", "volume_mm3"], volume_rows)
-    summary_csv = out / "samseg_summary.csv"
+    summary_csv = _outputs.result_path(
+        STACK, "samseg_summary", ".csv", source=run, output_dir=folder
+    )
     _write_csv(summary_csv, ["timepoint", "sbtiv_mm3", "lesion_volume_mm3"], summary_rows)
+    sources = [str(f) for f in files]
+    sidecars = [
+        sidecar(volumes_csv, "samseg_stats", sources),
+        sidecar(summary_csv, "samseg_stats", sources),
+    ]
 
     longitudinal = labels != ["cross-sectional"]
     return {
@@ -687,6 +749,7 @@ def samseg_stats(samseg_dir: str, output_dir: str | None = None) -> JsonDict:
         "longitudinal": longitudinal,
         "volumes_csv": str(volumes_csv),
         "summary_csv": str(summary_csv),
+        "sidecar_paths": sidecars,
         "timepoints": per_tp,
         "volumes_mm3": volumes if longitudinal else volumes[labels[0]],
         "_render": (
@@ -822,7 +885,7 @@ def _start(request: JsonDict, tool: str) -> JsonDict:
 
 def run_samseg(
     input_paths: list[str],
-    output_dir: str,
+    output_dir: str | None = None,
     contrasts: list[str] | None = None,
     subject_id: str | None = None,
     lesion: bool = False,
@@ -844,8 +907,10 @@ def run_samseg(
         input_paths: The images of one session (absolute paths, NIfTI or MGZ), the
             first one the reference (usually the T1w), e.g. [t1w, flair]. SAMSEG
             co-registers the others to the first.
-        output_dir: Folder in the workspace (absolute path) for the run; created if
-            missing. The results go to ``<output_dir>/<subject_id>/``.
+        output_dir: A folder the user asked for, in the workspace (absolute path); used
+            as given, created if missing. Leave empty for
+            ``results/medmcp/neuro-core/<the first image's folders>/samseg/``. The run
+            goes to ``<output_dir>/<subject_id>/`` in SAMSEG's own layout.
         contrasts: One name per image, e.g. ['t1w', 'flair']. Default: from the file
             names (t1w, t2w, flair, pd), else mode01, mode02, ...
         subject_id: Name of the run's folder. Default: from the first file name. Must
@@ -871,7 +936,7 @@ def run_samseg(
 
 def run_samseg_long(
     timepoints: list[list[str]],
-    output_dir: str,
+    output_dir: str | None = None,
     contrasts: list[str] | None = None,
     subject_id: str | None = None,
     lesion: bool = False,
@@ -889,7 +954,7 @@ def run_samseg_long(
     for recon_all_status. Read the results with samseg_stats when it is done.
 
     Needs the user's FreeSurfer licence file (the registration runs FreeSurfer's
-    programs), by default at ``<workspace>/.medmcp/licenses/freesurfer.txt``
+    programs), by default at ``<workspace>/.medmcp-workspace/licenses/freesurfer.txt``
     (licence_status checks it without starting anything: check, do not assume it is
     missing). When it cannot be used nothing is started and ``status`` is
     ``licence_required`` or ``licence_invalid``. Pass the licence path as it is: never
@@ -901,8 +966,10 @@ def run_samseg_long(
             same contrasts in the same order, e.g. [[t1_1, flair_1], [t1_2, flair_2]]
             (absolute paths, NIfTI or MGZ; the first image of each session is its
             reference).
-        output_dir: Folder in the workspace (absolute path) for the run; created if
-            missing. The results go to ``<output_dir>/<subject_id>/tp001``, ``tp002``...
+        output_dir: A folder the user asked for, in the workspace (absolute path); used
+            as given, created if missing. Leave empty for
+            ``results/medmcp/neuro-core/<the first image's folders>/samseg/``. The run
+            goes to ``<output_dir>/<subject_id>/tp001``, ``tp002``... (SAMSEG's layout).
         contrasts: One name per image of a session, e.g. ['t1w', 'flair']. Default:
             from the first session's file names.
         subject_id: Name of the run's folder. Default: from the first file name. Must

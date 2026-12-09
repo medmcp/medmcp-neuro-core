@@ -20,7 +20,11 @@ failed, with the reason). A failing case is recorded and the batch goes on. Call
 the tool again with the same arguments continues: finished cases are skipped, failed
 ones are tried again. ``<output_dir>/brain_volumes.csv`` (one row per scan: ids,
 status, sbTIV or BrainSegVol, every structure's volume, the label map as ``.mgz`` and
-as NIfTI, the image to QC it against) is rewritten as cases finish.
+as NIfTI, the image to QC it against) is rewritten as cases finish, with a ``.json``
+sidecar (MedMCP's file convention). The batch's folder is one the user names (a
+group's results); FastSurfer's files per case follow segment_brain's naming inside
+``<case_id>/``, SAMSEG's keep SAMSEG's layout in ``<case_id>/samseg[_long]/``. The job
+record is workspace state (``.medmcp-workspace/jobs/freesurfer/``).
 """
 
 from __future__ import annotations
@@ -38,7 +42,9 @@ import time
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from medmcp_neuro_core import _outputs
 from medmcp_neuro_core.tools import _cases
+from medmcp_neuro_core.tools._neuro import STACK
 from medmcp_neuro_core.tools.freesurfer import _jobs
 from medmcp_neuro_core.tools.freesurfer._workspace import resolve_inside, workspace_root
 
@@ -592,6 +598,14 @@ def write_summary(request: JsonDict) -> Path:
             flat: JsonDict = {**row, **dict(row.get("volumes") or {})}
             writer.writerow({k: ("" if flat.get(k) is None else flat.get(k)) for k in columns})
     tmp.replace(path)
+    images = [image for case in request["cases"] for image in _scan_images(case)]
+    _outputs.write_sidecar(
+        path,
+        stack=STACK,
+        tool=TOOL,
+        sources=images,
+        parameters={"method": request["method"], "source": request["source"]},
+    )
     return path
 
 
@@ -650,7 +664,8 @@ def segment_brain_batch(
     - ``cases``: a list of ``{"subject_id", "session_id"?, "image"}`` (absolute paths).
 
     Each case goes to ``<output_dir>/<case_id>/`` (case_id = subject[_session]; the
-    subject for samseg_long) with ``case.json``. ``<output_dir>/brain_volumes.csv`` has
+    subject for samseg_long) with ``case.json``. ``<output_dir>/brain_volumes.csv`` (with a
+    ``.json`` sidecar) has
     one row per scan: case_id, subject_id, session_id, timepoint, status, sbtiv_mm3 or
     brain_seg_vol_mm3, one column per structure (mm³, the pipeline's own names, e.g.
     Left-Hippocampus), the label map (``seg``, ``.mgz``), ``seg_nifti`` and the image it
@@ -662,7 +677,9 @@ def segment_brain_batch(
     ``n_rerun_inputs_changed`` counts those.
 
     Args:
-        output_dir: Folder for the results, in the workspace (absolute path).
+        output_dir: Folder for the batch's results, in the workspace (absolute path);
+            used as given. Name one per study and method under
+            ``<workspace>/results/medmcp/neuro-core/`` unless the user names another.
         cases_path: The scan list as CSV/TSV (a confirmed selection or one row per scan).
         cases: The scan list given directly, instead of cases_path.
         method: "fastsurfer" (default), "samseg" or "samseg_long".
@@ -674,7 +691,7 @@ def segment_brain_batch(
         threads: CPU threads per case (default 8).
         force: FastSurfer: run on thick-slice scans it otherwise refuses.
         license_path: samseg_long: the FreeSurfer licence file, if not at the default
-            place (``<workspace>/.medmcp/licenses/freesurfer.txt``). Pass it as it is.
+            place (``<workspace>/.medmcp-workspace/licenses/freesurfer.txt``). Pass it as it is.
 
     Returns:
         ``job_id``, ``status`` (``requested`` when MedMCP runs the job, else ``starting``

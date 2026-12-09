@@ -230,8 +230,9 @@ def test_licence_status_never_shows_the_content(workspace: Path) -> None:
     """Missing / found / invalid, and never a line of the file in the result."""
     missing = licence_status()
     assert missing["status"] == "missing"
-    assert missing["path"] == str(workspace / ".medmcp" / "licenses" / "freesurfer.txt")
-    write_fake_licence(workspace / ".medmcp" / "licenses" / "freesurfer.txt")
+    default = workspace / ".medmcp-workspace" / "licenses" / "freesurfer.txt"
+    assert missing["path"] == str(default)
+    write_fake_licence(default)
     found = licence_status()
     assert found["status"] == "found"
     bad = write_fake_licence(workspace / "other.txt")
@@ -262,8 +263,19 @@ def test_fastsurfer_batch_runs_records_and_resumes(workspace: Path, fakes: Path)
     assert rows["sub-01_ses-1"]["status"] == "done"
     assert rows["sub-01_ses-1"]["Left-Hippocampus"] == "4012.5"
     assert rows["sub-01_ses-1"]["brain_seg_vol_mm3"] == "1200000.5"
-    assert rows["sub-01_ses-1"]["seg"].endswith("sub-01_ses-1_T1w_dseg.mgz")
+    case_dir = out / "sub-01_ses-1"
+    assert rows["sub-01_ses-1"]["seg"] == str(
+        case_dir / "sub-01_ses-1_T1w_desc-fastsurfer_dseg.mgz"
+    )
     seg_nifti = Path(rows["sub-01_ses-1"]["seg_nifti"])
+    assert seg_nifti == case_dir / "sub-01_ses-1_T1w_res-native_desc-fastsurfer_dseg.nii.gz"
+    assert rows["sub-01_ses-1"]["volumes_csv"] == str(
+        case_dir / "sub-01_ses-1_T1w_desc-fastsurfer_volumes.csv"
+    )
+    side = json.loads((out / "brain_volumes.json").read_text())
+    assert side["GeneratedBy"][0]["Tool"] == "segment_brain_batch"
+    assert side["Parameters"]["method"] == "fastsurfer"
+    assert len(side["Sources"]) == 3
     assert seg_nifti.is_file() and nib.load(str(seg_nifti)).shape == (4, 4, 4)  # pyright: ignore[reportUnknownMemberType, reportAttributeAccessIssue]
     assert rows["sub-02_ses-1"]["status"] == "failed"
     assert rows["sub-02_ses-1"]["error"]
