@@ -30,7 +30,7 @@ def licence_status(license_path: str | None = None) -> dict[str, Any]:
     Call this before planning work that needs the licence (run_samseg_long,
     segment_brain_batch with method='samseg_long', run_recon_all,
     segment_brain(surfaces=True)) instead of assuming it is missing or present. It
-    looks at ``<workspace>/.medmcp/licenses/freesurfer.txt`` unless ``license_path``
+    looks at ``<workspace>/.medmcp-workspace/licenses/freesurfer.txt`` unless ``license_path``
     is given, and checks that the file exists, can be read and has a licence's
     structure (an email address, a number, a key). Nothing of the file's content is
     returned. Never copy, move, chmod, open or print the licence file yourself.
