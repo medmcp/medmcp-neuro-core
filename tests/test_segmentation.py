@@ -408,3 +408,14 @@ def test_label_map_also_written_as_nifti_on_the_input_grid(tmp_path: Path) -> No
     img = nib.load(str(seg_nifti))  # pyright: ignore[reportUnknownMemberType]
     assert img.shape == (4, 4, 4)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
     assert "seg_nifti_path" in str(result["_render"])
+
+
+def test_result_says_brainsegvol_is_no_head_size_normaliser(tmp_path: Path) -> None:
+    """No ICV in a FastSurfer segmentation: head_size_note says so and names sbTIV."""
+    result, _ = _run_with_mock(tmp_path)
+    note = str(result["head_size_note"])
+    assert "no intracranial volume" in note
+    assert "BrainSegVol" in note and "NOT a head-size normaliser" in note
+    assert "sbTIV" in note and "run_samseg" in note and "samseg_stats" in note
+    assert "head_size_note" in str(result["_render"])
+    assert "use it to normalise" not in str(result["_render"])

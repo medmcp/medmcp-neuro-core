@@ -59,6 +59,15 @@ from medmcp_neuro_core.tools.freesurfer.recon import (
 
 #: The ``desc-`` of FastSurfer's label map, and the start of its volume table's name.
 DESC = "fastsurfer"
+#: What FastSurfer's segmentation does not give: an intracranial volume. Said in every
+#: segment_brain / segment_brain_batch(method="fastsurfer") result.
+HEAD_SIZE_NOTE = (
+    "This segmentation contains no intracranial volume (ICV) estimate. BrainSegVol is "
+    "the volume of the segmented brain, which shrinks with atrophy: it is NOT a "
+    "head-size normaliser. For head-size normalisation use SAMSEG's intracranial "
+    "volume sbTIV (run_samseg or run_samseg_long, read with samseg_stats; no licence "
+    "needed for run_samseg)."
+)
 
 # --- input sanity thresholds ---------------------------------------------------
 # FastSurferVINN conforms inputs to ~1mm internally and handles ~0.7-1.0mm native,
@@ -178,6 +187,7 @@ class SegmentResult(TypedDict):
     input_path: str
     device: str
     warnings: list[str]
+    head_size_note: str
     surfaces: dict[str, Any] | None
     medmcp_job: dict[str, Any] | None
     _render: str
@@ -531,6 +541,9 @@ def segment_brain(
         - ``<workspace>/results/medmcp/neuro-core/<the input's folders>/
           <stem>_desc-fastsurfer_volumes.csv``: one volume per structure.
     Call list_brain_segmentation_labels() to see the structures and CSV column names.
+    The segmentation contains no intracranial volume estimate: the CSV's BrainSegVol is
+    brain volume, NOT a head-size normaliser. For head-size normalisation use SAMSEG's
+    sbTIV (run_samseg / run_samseg_long, then samseg_stats); ``head_size_note`` says so.
     For more than a few scans use segment_brain_batch: one background job for all of them.
 
     With ``surfaces=True`` it also starts FastSurfer's surface pipeline (cortical
@@ -766,10 +779,10 @@ def _write_volume_tables(stats_path: Path, volumes_path: Path, seg_path: Path) -
     Returns the label table's path.
     """
     # Volume CSV from FastSurfer's own stats (no FreeSurfer mri_segstats). Append
-    # BrainSegVol (total brain-segmentation volume) as a final row: it's a derived
-    # whole-brain measure FastSurfer computes license-free, useful for normalising
-    # structure volumes by head size across subjects (eTIV would need Talairach
-    # registration, which requires a FreeSurfer license, so we don't compute it).
+    # BrainSegVol (total brain-segmentation volume) as a final row: a derived
+    # whole-brain measure FastSurfer computes license-free. It is brain volume, not an
+    # intracranial volume, so it is no head-size normaliser (see HEAD_SIZE_NOTE); eTIV
+    # would need Talairach registration and a FreeSurfer licence, so none is computed.
     structure_rows = _parse_aseg_stats(stats_path)
     brain_seg_vol = _parse_measure(stats_path, "BrainSegVol")
     with open(volumes_path, "w", newline="") as fh:
@@ -868,6 +881,7 @@ def _segment_result(
         "input_path": str(input_path),
         "device": device,
         "warnings": warnings,
+        "head_size_note": HEAD_SIZE_NOTE,
         "surfaces": surfaces,
         "medmcp_job": medmcp_job,
         "_render": (
@@ -890,9 +904,10 @@ def _segment_result(
             "matching row(s) — the 'structure' column uses FastSurfer StructNames such "
             "as Left-Thalamus / Right-Thalamus, and ctx-lh-<parcel> / ctx-rh-<parcel> for "
             "cortex (call list_brain_segmentation_labels for the exact names). The CSV also "
-            "has a final 'BrainSegVol' row (total brain-segmentation volume, mm3): brain "
-            "volume, not intracranial volume. To normalise by head size across subjects, "
-            "offer run_samseg for SAMSEG's intracranial volume (sbTIV, no licence). If "
+            "has a final 'BrainSegVol' row (total brain-segmentation volume, mm3). When "
+            "volumes are compared across people or normalised, say head_size_note: never "
+            "divide by BrainSegVol as if it were head size; offer run_samseg for SAMSEG's "
+            "intracranial volume (sbTIV). If "
             "the image was registered to a template, offer to warp the label map using "
             "apply_transform with interpolation=NearestNeighbor."
             + (_SURFACES_RENDER if surfaces is not None else "")

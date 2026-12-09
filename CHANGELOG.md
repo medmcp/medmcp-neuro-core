@@ -22,6 +22,7 @@ Notable, user-visible changes to medmcp-neuro-core. Format follows
 - `recon_all_status` also follows SAMSEG runs. Before, it covered recon-all and FastSurfer surfaces only.
 - Skills: `segmentation` says when to use SAMSEG and how to normalise by intracranial volume. Before, it recommended FastSurfer's `BrainSegVol`, a brain volume, as the head-size normaliser.
 - Skills: `segmentation` says that white-matter lesions or tumours can be mislabelled by FastSurfer, recon-all and SAMSEG and bias tissue volumes, and points to SAMSEG lesion mode for MS. Before, volumes of such patients were reported without that caveat.
+- `segment_brain` and `segment_brain_batch(method="fastsurfer")` say in `head_size_note` that their results hold no intracranial volume and that `BrainSegVol` is not a head-size normaliser; use SAMSEG's sbTIV. Before, the result offered `BrainSegVol` for head-size normalisation.
 
 ### Fixed
 
