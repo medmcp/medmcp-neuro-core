@@ -7,6 +7,8 @@ Notable, user-visible changes to medmcp-neuro-core. Format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
 ### Added
 
 - SAMSEG: `run_samseg` segments one session (any contrasts, e.g. T1w + FLAIR) and estimates intracranial volume (sbTIV) as a background job, without a FreeSurfer licence; `lesion=True` also segments MS lesions. Before, intracranial volume needed recon-all or FastSurfer surfaces and the licence.
