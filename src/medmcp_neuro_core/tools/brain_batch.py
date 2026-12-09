@@ -786,6 +786,7 @@ def segment_brain_batch(
             note = slot_busy_note(_jobs.describe_job(holder), "The segmentation batch")
             return {
                 **base,
+                "job_id": None,  # nothing started: no id that looks like a queued job
                 "status": WAITING,
                 "note": note,
                 "running_job": _jobs.describe_job(holder),

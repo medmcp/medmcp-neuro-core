@@ -343,6 +343,7 @@ def test_core_job_request_and_busy_slot(
     busy = write_running_job(workspace)
     waiting = segment_brain_batch(str(workspace / "b"), str(manifest), device="cpu")
     assert waiting["status"] == "waiting_for_job_slot"
+    assert waiting["job_id"] is None  # nothing started, so no id to follow
     assert waiting["running_job"]["job_id"] == busy
     assert waiting["retry_call"]["tool"] == "segment_brain_batch"
 

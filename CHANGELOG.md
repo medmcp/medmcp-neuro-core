@@ -23,6 +23,10 @@ Notable, user-visible changes to medmcp-neuro-core. Format follows
 - Skills: `segmentation` says when to use SAMSEG and how to normalise by intracranial volume. Before, it recommended FastSurfer's `BrainSegVol`, a brain volume, as the head-size normaliser.
 - Skills: `segmentation` says that white-matter lesions or tumours can be mislabelled by FastSurfer, recon-all and SAMSEG and bias tissue volumes, and points to SAMSEG lesion mode for MS. Before, volumes of such patients were reported without that caveat.
 
+### Fixed
+
+- `segment_brain_batch` returns no `job_id` when the job slot is busy and nothing was started. Before, the id made the agent describe the batch as queued.
+
 ## [0.3.0] - 2026-12-09
 
 ### Changed
