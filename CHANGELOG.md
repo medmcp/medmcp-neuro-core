@@ -32,6 +32,11 @@ Notable, user-visible changes to medmcp-neuro-core. Format follows
 | FreeSurfer licence | `.medmcp/licenses/freesurfer.txt` | `.medmcp-workspace/licenses/freesurfer.txt` |
 | Job records | `.medmcp/freesurfer/jobs/` | `.medmcp-workspace/jobs/freesurfer/` |
 
+### Fixed
+
+- Output names: a source whose name ends in `_` or `-` (dcm2niix's `3000534_.nii.gz`) no longer gives a doubled separator (`3000534__desc-…`); `_outputs.py` from medmcp-template.
+
+
 ## [0.2.0] - 2026-11-30
 
 ### Added
