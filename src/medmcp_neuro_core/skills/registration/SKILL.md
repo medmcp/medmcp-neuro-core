@@ -61,6 +61,17 @@ When a T1w has been registered to the template and the user wants an additional 
 Do **not** re-register the contrast directly to the template — this wastes time, produces
 inconsistent deformations, and makes native-space analysis harder.
 
+### Several contrasts into one reference space (model input channels)
+
+When a model needs several contrasts on one grid (e.g. T1w, FLAIR and SWI in QSM space),
+call `coregister` once with the reference as `fixed_path` and all other contrasts in
+`moving_paths`. Every output lies on the reference grid. Use `rigid` for scans of one
+session unless the user chooses otherwise. If the reference has little anatomical
+contrast (a QSM map), register to an image on the same grid with more anatomy (the
+first-echo magnitude of the same GRE) and check that its shape and affine equal the
+QSM map's. Pass `output_space` (e.g. `"QSM"`) when the reference file name does not say
+the space.
+
 ### Averaging repeated scans of one session
 
 Use `average_repeats` when a session holds several identical scans of one sequence

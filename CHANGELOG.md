@@ -7,6 +7,10 @@ Notable, user-visible changes to medmcp-neuro-core. Format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `coregister` with an `output_dir`: moving images with the same file name in different folders get the folder name in front instead of overwriting each other; `output_space` names the reference space when the fixed file name does not (e.g. `QSM`).
+
 ## [0.3.0] - 2026-12-09
 
 ### Changed
