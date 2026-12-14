@@ -5,7 +5,7 @@
 # (2.18+ crash in the lesion model under NumPy 1.x). CPU only: tensorflow-cpu on
 # x86-64, tensorflow (CPU-only there) on aarch64. docker/samseg-check.py tests both.
 surfa @ git+https://github.com/freesurfer/surfa.git@c6cddec65f3f3455c60e7954e630ef94368611ec
-numpy==1.26.4
+numpy==2.5.5
 scipy==1.17.1
 scikit-learn==1.9.1
 numba==0.68.1
