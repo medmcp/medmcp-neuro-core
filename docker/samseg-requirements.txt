@@ -20,6 +20,6 @@ tensorflow-cpu==2.17.1 ; platform_machine == "x86_64"
 keras==3.16.0
 h5py==3.16.0
 ml_dtypes==0.4.1
-protobuf==4.25.9
+protobuf==7.37.0
 # TensorFlow 2.17 imports distutils, which Python 3.12 provides only through setuptools.
 setuptools==84.2.1
