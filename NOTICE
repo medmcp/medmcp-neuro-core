@@ -177,6 +177,35 @@ texts and the exact source are in /opt/samseg/licenses/.
     under its own licence, whose text travels with the package.
 
 ------------------------------------------------------------------------------
+SynthSeg and SynthSR
+------------------------------------------------------------------------------
+
+The published container image contains FreeSurfer 8.2.0's SynthSeg and SynthSR
+in /opt/synth (run_synthseg, run_synthsr), unmodified; /opt/synth/SOURCE.txt
+names the exact source.
+
+  - mri_synthseg and mri_synthsr, their label files (*.npy) and
+    FreeSurferColorLUT.txt from FreeSurfer's git repository at the commit the
+    8.2.0 package was built from (d932c45b7941662ea380a05efef580568b98d41a);
+    the model files (models/*.h5) from FreeSurfer's git-annex store at that
+    commit, each checked against the SHA-256 in docker/synth-models.txt.
+    FreeSurfer Software License (/opt/synth/LICENSE-FreeSurfer.txt). Benjamin
+    Billot, Juan Eugenio Iglesias and the FreeSurfer developers.
+    Cite: Billot B, et al., Medical Image Analysis 86:102789 (2023),
+    doi:10.1016/j.media.2023.102789; for the robust model Billot B, et al.,
+    PNAS 120(9):e2216399120 (2023), doi:10.1073/pnas.2216399120; for SynthSR
+    Iglesias JE, et al., Science Advances 9(5):eadd3607 (2023),
+    doi:10.1126/sciadv.add3607; for low-field SynthSR Iglesias JE, et al.,
+    Radiology 306(3):e220522 (2023), doi:10.1148/radiol.220522.
+
+  - Their environment /opt/synth/venv, every package pinned with its hash in
+    docker/synth-requirements.txt: TensorFlow 2.20 and tf-keras 2.20 (Apache-2.0),
+    surfa (MIT), numpy, scipy, nibabel, h5py and their dependencies, each under its
+    own licence, whose text travels with the package; and NVIDIA's CUDA and cuDNN
+    libraries as NVIDIA's Python wheels (nvidia-*-cu12), under NVIDIA's licence
+    agreements, whose texts travel with the wheels.
+
+------------------------------------------------------------------------------
 Standard-space templates
 ------------------------------------------------------------------------------
 

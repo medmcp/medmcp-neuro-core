@@ -1,6 +1,6 @@
 ---
 name: segmentation
-description: Workflow for whole-brain segmentation and structure volumetry (e.g. thalamic or hippocampal volume) using FastSurfer, many scans or a whole cohort in one background batch job, intracranial volume (sbTIV), multi-contrast and MS-lesion-aware segmentation and longitudinal brain-volume change with SAMSEG, and cortical surfaces and thickness with FastSurfer's surface pipeline or FreeSurfer recon-all
+description: Workflow for whole-brain segmentation and structure volumetry (e.g. thalamic or hippocampal volume) using FastSurfer, many scans or a whole cohort in one background batch job, intracranial volume (sbTIV), multi-contrast and MS-lesion-aware segmentation and longitudinal brain-volume change with SAMSEG, segmentation of clinical scans of any contrast and resolution (thick-slice T2w/FLAIR, CT) with SynthSeg, and cortical surfaces and thickness with FastSurfer's surface pipeline or FreeSurfer recon-all
 ---
 
 # Brain segmentation & volumetry workflow
@@ -98,19 +98,21 @@ Decide before starting: all but the first run in the background, and some need a
 | The same, or SAMSEG, for **many scans** (a cohort, all sessions) | `segment_brain_batch(output_dir, cases_path=<confirmed selection>, method=...)` | see "Many scans" above, background | only for `samseg_long` |
 | **Intracranial volume** (sbTIV) for head-size normalisation, e.g. hippocampal volume / ICV | `run_samseg([t1w])`, then `samseg_stats` | a few minutes CPU, background | none |
 | Segmentation from **several contrasts** or a non-T1 scan (T2w, FLAIR, clinical sequences) | `run_samseg([t1w, flair, ...])` | a few minutes, background | none |
+| Volumes from **one clinical scan of any contrast or resolution** (thick-slice T2w/FLAIR, 5 mm, CT, low-field), with QC scores and total intracranial volume | `run_synthseg(path)`; a cohort: `segment_brain_batch(..., method="synthseg")` | about 30 s on a GPU with ~34 GB free, else 2-3 min CPU | none |
 | **MS: brain volumes that lesions do not distort** (lesions not mislabelled as grey matter); not for lesion load, which is LST-AI's (`segment_ms_lesions`, neuro-ms stack) | `run_samseg([t1w, flair], lesion=True)` | 15-50 min, background | none |
 | **Brain-volume change over time** (atrophy rate, e.g. MS) | `run_samseg_long([[t1w_1, flair_1], [t1w_2, flair_2]], lesion=True)` | about 1 h for 2-3 time points, background | FreeSurfer licence (its registration step) |
 | Cortical **thickness**, surface area, surfaces, eTIV, quickly | `segment_brain(..., surfaces=True)` (FastSurfer segmentation + its surface pipeline, recon-surf) | segmentation now, then about **15-30 min** CPU in the background | FreeSurfer licence |
 | The **reference FreeSurfer pipeline** (to match published FreeSurfer studies, or the user asks for FreeSurfer / recon-all) | `run_recon_all(t1_path)` | about **1 h** per scan (8 threads), background | FreeSurfer licence |
 
-- Default to the plain segmentation for volumes. Offer SAMSEG when the user needs
+- Default to the plain segmentation for volumes of a 1 mm T1w. Offer SynthSeg for
+  a clinical, thick-slice or non-T1 scan that `segment_brain` refuses. Offer SAMSEG when the user needs
   intracranial volume, works with MS lesions or several contrasts, or follows a patient
   over time; offer the surface options only when the user needs thickness, area or
   surfaces, or asks for FreeSurfer.
 - **Do not mix pipelines within one comparison.** SAMSEG, FastSurfer and recon-all
   label the same structures with different methods; their volumes are comparable,
-  not identical. Within one study, take every volume (and the ICV it is normalised
-  by) from one pipeline.
+  not identical; so do SynthSeg's. Within one study, take every volume (and the ICV it
+  is normalised by) from one pipeline.
 - FastSurfer surfaces and recon-all give comparable, not identical, thickness: do not
   mix the two pipelines, or either with the plain segmentation's volumes, within one
   comparison.
@@ -167,6 +169,35 @@ Decide before starting: all but the first run in the background, and some need a
   not resumed.
 - Results are research use only (FreeSurfer is not approved for clinical use). Report
   FreeSurfer's numbers as given; normalising by eTIV is the user's call.
+
+## SynthSeg: any contrast, any resolution
+
+`run_synthseg` runs FreeSurfer 8.2.0's SynthSeg (Billot et al. 2023), a network trained
+on synthetic images so that it segments a scan of **any contrast and resolution** without
+preprocessing: T1w, T2w, FLAIR, PD, CT, low-field, also 5-7 mm clinical slices that
+`segment_brain` refuses. The segmentation always comes out at **1 mm isotropic**
+(whole-brain labels as FreeSurfer's aseg; `parcellation=True` adds cortical DK parcels),
+with a volumes CSV including **total intracranial volume** and a QC CSV.
+
+- `robust=True` (default) is SynthSeg-robust, made for clinical scans; keep it.
+- **QC**: scores 0-1 per structure group; below 0.65 the tool warns. Relay it and say
+  that those structures' volumes are not reliable. Check the segmentation over the
+  image before reporting volumes of a scan with low QC.
+- **Thick slices**: volumes from a 5 mm scan are estimates at the precision the scan
+  allows; SynthSeg fills in plausible detail, it does not recover lost information.
+  Say so when reporting them, and do not compare them with volumes from 1 mm scans of
+  other pipelines.
+- **Device**: `device="auto"` takes the NVIDIA GPU with the most free memory if it has
+  about 34 GB free (about 30 s per scan), else the CPU (2-3 min with 8 threads, up to
+  about 18 GB of RAM); the result's `device` and `warnings` say which. With a language
+  model on the same GPU it is usually the CPU: say so when the user expects speed.
+  GPU and CPU agree on 99.97 % of voxels, volumes within 0.5 %.
+- **Many scans** (a cohort): one `segment_brain_batch(output_dir, cases_path=...,
+  method="synthseg")` job, started first, not one `run_synthseg` per scan. Its table
+  has a `total intracranial` column (mm³) for head-size normalisation, `device` per scan,
+  and the low-QC groups in `warnings`; QC each label map on its `qc_image`.
+- Not for: MS lesion-aware volumes (SAMSEG lesion mode), longitudinal change (SAMSEG
+  longitudinal), thickness (surfaces). For a good 1 mm T1w, FastSurfer is the default.
 
 ## SAMSEG: intracranial volume, lesions, longitudinal change
 

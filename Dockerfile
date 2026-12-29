@@ -293,11 +293,73 @@ RUN python3.12 -m venv /opt/samseg \
     # middle of a run, if a dependency stops fitting.
     && /opt/samseg/bin/python /tmp/samseg-check.py
 
+# ── 3d. SynthSeg and SynthSR (run_synthseg, run_synthsr) ────────────────────────
+# FreeSurfer 8.2.0's mri_synthseg and mri_synthsr, unmodified, in a minimal FreeSurfer
+# home of their own, /opt/synth: the two scripts and their label files (.npy) from
+# FreeSurfer's git at FS_GIT_COMMIT, the colour table, and the model files from
+# FreeSurfer's git-annex store, each checked against the size and SHA-256 in its key
+# (docker/synth-models.txt; the official package's models are pruned in stage 1).
+# They run in their own environment, /opt/synth/venv: TensorFlow 2.20, the first
+# release with official CUDA builds for both x86-64 and aarch64, with its own CUDA and
+# cuDNN wheels, and tf-keras (Keras 2) for these Keras-2 models; every package pinned
+# with its hash (docker/synth-requirements.txt). On CPU this gives the same
+# segmentation, voxel for voxel, as FreeSurfer 8.2.0's own TensorFlow 2.13 on
+# FreeSurfer's sample subject (bert); on a GPU 99.97 % of its voxels.
+FROM ubuntu:24.04 AS synth
+ARG FS_GIT_TAG
+ARG FS_GIT_COMMIT
+ENV DEBIAN_FRONTEND=noninteractive
+# A C compiler and Python's headers: surfa is published as source only.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl git python3.12 python3.12-dev python3.12-venv \
+    && rm -rf /var/lib/apt/lists/*
+# A TLS-intercepting proxy's root CA, if one is dropped into ./certs/ (see stage 4).
+# Only /opt/synth leaves this stage.
+COPY certs/ /usr/local/share/ca-certificates/medmcp-extra/
+RUN update-ca-certificates > /dev/null
+RUN git clone --depth 1 --branch "$FS_GIT_TAG" --filter=blob:none --sparse \
+        https://github.com/freesurfer/freesurfer.git /src/fs-synth \
+    && cd /src/fs-synth \
+    && git sparse-checkout set --no-cone /mri_synthseg/mri_synthseg '/mri_synthseg/*.npy' \
+        /mri_synthsr/mri_synthsr /distribution/FreeSurferColorLUT.txt \
+    && test "$(git rev-parse HEAD)" = "$FS_GIT_COMMIT" \
+    && mkdir -p /opt/synth/bin /opt/synth/models \
+    && install -m 0755 mri_synthseg/mri_synthseg mri_synthsr/mri_synthsr /opt/synth/bin/ \
+    && cp mri_synthseg/*.npy /opt/synth/models/ \
+    && cp distribution/FreeSurferColorLUT.txt /opt/synth/ \
+    # The .npy label files are plain git files; an annex link here would be a model.
+    && test -z "$(find /opt/synth -type l)"
+COPY docker/synth-models.txt /tmp/
+COPY --chmod=0755 docker/synth-models.sh /usr/local/bin/
+RUN synth-models.sh /tmp/synth-models.txt /opt/synth/models
+COPY docker/synth-requirements.txt /tmp/
+RUN python3.12 -m venv /opt/synth/venv \
+    && /opt/synth/venv/bin/pip install --no-cache-dir -q --require-hashes \
+        -r /tmp/synth-requirements.txt \
+    && /opt/synth/venv/bin/pip uninstall -y -q pip \
+    # TensorFlow's C++ headers and the bytecode caches are not needed to run.
+    && rm -rf /opt/synth/venv/lib/python3.12/site-packages/tensorflow/include \
+    && find /opt/synth -name '__pycache__' -type d -prune -exec rm -rf {} + \
+    && printf '%s\n' \
+        "FreeSurfer $FS_GIT_TAG ($FS_GIT_COMMIT): mri_synthseg/mri_synthseg," \
+        "mri_synthseg/*.npy, mri_synthsr/mri_synthsr and distribution/FreeSurferColorLUT.txt," \
+        "unmodified; models/*.h5 from FreeSurfer's git-annex store at that commit, keys in" \
+        "docker/synth-models.txt of medmcp-neuro-core. FreeSurfer licence:" \
+        "LICENSE-FreeSurfer.txt. venv/: TensorFlow 2.20 with NVIDIA's CUDA wheels, tf-keras" \
+        "and the other packages of docker/synth-requirements.txt, each under its own licence." \
+        > /opt/synth/SOURCE.txt
+# Both programs on a synthetic head, on the CPU (the build has no GPU): fails here if a
+# model or a dependency is off.
+COPY docker/synth-check.py /tmp/
+RUN /opt/synth/venv/bin/python /tmp/synth-check.py
+
 # What CI builds first, with its own registry cache (see .github/workflows/images.yml):
-# the FreeSurfer tree and SAMSEG, which depend only on their pinned inputs.
+# the FreeSurfer tree, SAMSEG and SynthSeg/SynthSR, which depend only on their pinned
+# inputs.
 FROM scratch AS prebuilt
 COPY --from=freesurfer /opt/freesurfer /opt/freesurfer
 COPY --from=samseg /opt/samseg /opt/samseg
+COPY --from=synth /opt/synth /opt/synth
 
 # ── 4. The stack ────────────────────────────────────────────────────────────────
 FROM ${BASE_IMAGE} AS runtime
@@ -456,6 +518,11 @@ COPY licenses/FreeSurfer-LICENSE.txt /opt/freesurfer/LICENSE-FreeSurfer.txt
 # SAMSEG (run_samseg, run_samseg_long): its own environment, see stage 3c. Not on
 # PATH image-wide either; the tools call it by its path.
 COPY --from=samseg /opt/samseg /opt/samseg
+# SynthSeg and SynthSR (run_synthseg, run_synthsr): see stage 3d. Their own minimal
+# FreeSurfer home and environment, set for their child process only
+# (tools/freesurfer/synth.py).
+COPY --from=synth /opt/synth /opt/synth
+COPY licenses/FreeSurfer-LICENSE.txt /opt/synth/LICENSE-FreeSurfer.txt
 # FreeSurfer's environment is NOT set image-wide: FREESURFER_HOME and its bin/ on
 # PATH would change what FastSurfer, ANTs and the other tools find. The tools that
 # run FreeSurfer build it for their own child processes (tools/freesurfer/_env.py).
@@ -476,7 +543,11 @@ RUN set -eu; \
     recon-all -version; \
     /opt/samseg/bin/run_samseg --help > /dev/null; \
     /opt/samseg/bin/run_samseg_long --help > /dev/null; \
-    /opt/samseg/bin/python -c "import samseg.gems, tensorflow.compat.v1"
+    /opt/samseg/bin/python -c "import samseg.gems, tensorflow.compat.v1"; \
+    for m in synthseg_2.0 synthseg_robust_2.0 synthseg_parc_2.0 synthseg_qc_2.0 \
+             synthsr_v20_230130 synthsr_lowfield_v20_230130; do test -s "/opt/synth/models/$m.h5"; done; \
+    test -s /opt/synth/FreeSurferColorLUT.txt; test -s /opt/synth/LICENSE-FreeSurfer.txt; \
+    TF_USE_LEGACY_KERAS=1 /opt/synth/venv/bin/python -c "import tensorflow, tf_keras, surfa"
 
 # The source, and the project itself, last: everything above depends only on the
 # lock, so a code change now rebuilds seconds of work instead of the whole image.

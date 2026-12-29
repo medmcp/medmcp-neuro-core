@@ -7,7 +7,10 @@ checks them and starts one background job that segments them one after the other
 - ``method="samseg"``: cross-sectional SAMSEG per scan (as run_samseg, T1w only),
   with the intracranial volume sbTIV;
 - ``method="samseg_long"``: longitudinal SAMSEG per subject over all of its sessions
-  (as run_samseg_long; needs the FreeSurfer licence for its registration step).
+  (as run_samseg_long; needs the FreeSurfer licence for its registration step);
+- ``method="synthseg"``: SynthSeg-robust per scan (as run_synthseg), for scans of any
+  contrast and resolution, with total intracranial volume; on the GPU when one has
+  enough free memory, else on the CPU.
 
 Where the job runs is the same as for the other background runs (see
 :mod:`medmcp_neuro_core.tools.freesurfer.recon`): with a core that runs stack jobs the
@@ -49,8 +52,8 @@ from medmcp_neuro_core.tools.freesurfer import _jobs
 from medmcp_neuro_core.tools.freesurfer._workspace import resolve_inside, workspace_root
 
 JsonDict = dict[str, Any]
-Method = Literal["fastsurfer", "samseg", "samseg_long"]
-METHODS: tuple[str, ...] = ("fastsurfer", "samseg", "samseg_long")
+Method = Literal["fastsurfer", "samseg", "samseg_long", "synthseg"]
+METHODS: tuple[str, ...] = ("fastsurfer", "samseg", "samseg_long", "synthseg")
 TOOL = "segment_brain_batch"
 
 SUMMARY_FILE = "brain_volumes.csv"
@@ -65,13 +68,19 @@ _MAX_TIMEPOINTS = 10
 # shared with other work, 8 threads; T1w of about 1 mm, see the README's Validation
 # sections): FastSurfer 48 s, SAMSEG 105-113 s per scan, longitudinal SAMSEG 9.2 min for
 # a subject with two sessions. Rough: scans and CPUs vary.
-MINUTES_PER_SCAN = {"fastsurfer": 1.0, "samseg": 2.0, "samseg_long": 5.0}
+# SynthSeg (robust, FreeSurfer's bert, RTX A6000 workstation): 30 s on a GPU with
+# about 34 GB free, 2.5 min on the CPU with 8 threads; the estimate takes the CPU.
+MINUTES_PER_SCAN = {"fastsurfer": 1.0, "samseg": 2.0, "samseg_long": 5.0, "synthseg": 2.5}
 TIME_NOTE = {
     "fastsurfer": "FastSurfer takes about 1 min per scan on the GPU.",
     "samseg": "SAMSEG (T1w) takes about 2 min per scan with 8 threads.",
     "samseg_long": (
         "Longitudinal SAMSEG takes about 10 min per subject with two T1w sessions "
         "(8 threads), about 5 min more per further session."
+    ),
+    "synthseg": (
+        "SynthSeg takes about 30 s per scan on a GPU with about 34 GB free, about 2.5 min "
+        "on the CPU (8 threads); the estimate assumes the CPU."
     ),
 }
 
@@ -110,8 +119,8 @@ SESSION_NOTE = (
     "segment_brain_batch again with the same arguments continues with the rest."
 )
 RESEARCH_NOTE = (
-    "FastSurfer and SAMSEG are research software, not approved for clinical use; their "
-    "volumes are not a diagnosis."
+    "FastSurfer, SAMSEG and SynthSeg are research software, not approved for clinical use; "
+    "their volumes are not a diagnosis."
 )
 
 
@@ -480,6 +489,57 @@ def _run_samseg(
     return rows, {"device": "cpu", "warnings": list(req["warnings"])}
 
 
+def _run_synthseg(
+    request: JsonDict, case: JsonDict, case_dir: Path
+) -> tuple[list[JsonDict], JsonDict]:
+    from medmcp_neuro_core.tools.freesurfer.synth import run_synthseg
+
+    image = Path(str(case["image"]))
+    device = str(request["device"])
+    res = run_synthseg(
+        image,
+        output_dir=case_dir,
+        device=device if device in ("auto", "cuda", "cpu") else "auto",  # type: ignore[arg-type]
+        threads=int(request["threads"]),
+    )
+    volumes: dict[str, float] = {}
+    with Path(res["volumes_csv_path"]).open(newline="") as fh:
+        for name, value in next(csv.DictReader(fh)).items():
+            with contextlib.suppress(TypeError, ValueError):
+                if name != "subject":
+                    volumes[name] = float(value)
+    seg = res["segmentation_path"]
+    row: JsonDict = {
+        "case_id": case["case_id"],
+        "session_id": case.get("session_id", ""),
+        "timepoint": "",
+        "volumes": volumes,
+        "brain_seg_vol_mm3": None,
+        "sbtiv_mm3": None,
+        "seg": seg,
+        "seg_nifti": seg,
+        "qc_image": str(_on_grid_of(image, Path(seg), case_dir)),
+        "image": str(image),
+        "volumes_csv": res["volumes_csv_path"],
+    }
+    return [row], {"device": res["device"], "warnings": list(res["warnings"])}
+
+
+def _on_grid_of(image: Path, seg: Path, case_dir: Path) -> Path:
+    """The input resampled (linear) onto SynthSeg's 1 mm grid, to QC the label map on."""
+    import nibabel as nib
+    from nibabel.processing import resample_from_to  # pyright: ignore[reportUnknownVariableType]
+
+    out = _outputs.derived_path(
+        image, desc="synthseg", suffix="qcimage", ext=".nii.gz", output_dir=case_dir
+    )
+    img = nib.load(str(image))  # pyright: ignore[reportUnknownMemberType]
+    ref = nib.load(str(seg))  # pyright: ignore[reportUnknownMemberType]
+    resampled = resample_from_to(img, ref, order=1)  # pyright: ignore[reportUnknownVariableType, reportArgumentType]
+    nib.save(resampled, str(out))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    return out
+
+
 def short_error(exc: BaseException) -> str:
     """The reason a case failed, in one line (the whole output stays in the job log)."""
     lines = [ln.strip() for ln in str(exc).strip().splitlines() if ln.strip()]
@@ -512,7 +572,8 @@ def run_case(request: JsonDict, case: JsonDict) -> JsonDict:
                 raise FileNotFoundError(why)
         # Before the run: a file changed while it runs then counts as changed next time.
         record["inputs"] = [fingerprint(image) for image in _scan_images(case)]
-        runner = _run_fastsurfer if request["method"] == "fastsurfer" else _run_samseg
+        runners = {"fastsurfer": _run_fastsurfer, "synthseg": _run_synthseg}
+        runner = runners.get(str(request["method"]), _run_samseg)
         rows, extra = runner(request, case, case_dir)
         record.update({"status": "done", "rows": rows, **extra})
     except Exception as exc:
@@ -662,6 +723,12 @@ def segment_brain_batch(
       the most consistent volumes for change over time, with sbTIV. Needs the
       FreeSurfer licence; call licence_status first instead of assuming it is missing.
       Subjects with one session are listed as problems.
+    - ``"synthseg"``: SynthSeg-robust per scan, as run_synthseg: scans of any contrast
+      and resolution (thick-slice clinical T2w/FLAIR, CT), segmentation at 1 mm,
+      volumes with ``total intracranial`` (mm³), and a warning per scan whose QC score
+      is below 0.65. About 30 s per scan on a GPU with about 34 GB free, else about
+      2.5 min on the CPU (decided per scan; column ``device``). No licence. Its
+      ``qc_image`` is the input resampled onto the 1 mm label map.
 
     The scans come from one of:
 
@@ -692,12 +759,13 @@ def segment_brain_batch(
             ``<workspace>/results/medmcp/neuro-core/`` unless the user names another.
         cases_path: The scan list as CSV/TSV (a confirmed selection or one row per scan).
         cases: The scan list given directly, instead of cases_path.
-        method: "fastsurfer" (default), "samseg" or "samseg_long".
+        method: "fastsurfer" (default), "samseg", "samseg_long" or "synthseg".
         role: The T1 role label of a confirmed selection, if not found by name.
         subject_column: Subject column of a one-row-per-scan table.
         session_column: Session column of that table (optional).
         image_column: Image path column of that table.
-        device: FastSurfer: "auto" (default), "cuda", "mps" or "cpu".
+        device: FastSurfer and SynthSeg: "auto" (default), "cuda" or "cpu"; FastSurfer
+            also "mps".
         threads: CPU threads per case (default 8).
         force: FastSurfer: run on thick-slice scans it otherwise refuses.
         license_path: samseg_long: the FreeSurfer licence file, if not at the default

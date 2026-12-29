@@ -17,6 +17,7 @@ from medmcp_neuro_core.tools.freesurfer.licence import licence_status
 from medmcp_neuro_core.tools.freesurfer.recon import recon_all_status, run_recon_all
 from medmcp_neuro_core.tools.freesurfer.samseg import run_samseg, run_samseg_long, samseg_stats
 from medmcp_neuro_core.tools.freesurfer.stats import freesurfer_stats
+from medmcp_neuro_core.tools.freesurfer.synth import run_synthseg, run_synthsr
 from medmcp_neuro_core.tools.mask import select_mask_of_interest
 from medmcp_neuro_core.tools.registration import apply_transform, coregister, register_to_template
 from medmcp_neuro_core.tools.segmentation import list_brain_segmentation_labels, segment_brain
@@ -52,6 +53,9 @@ mcp.add_tool(freesurfer_stats, **tool_effect("writes_new"))
 mcp.add_tool(run_samseg, **tool_effect("writes_new"))
 mcp.add_tool(run_samseg_long, **tool_effect("writes_new"))
 mcp.add_tool(samseg_stats, **tool_effect("writes_new"))
+# SynthSeg and SynthSR: any contrast and resolution, at 1 mm (FreeSurfer 8.2.0, CPU).
+mcp.add_tool(run_synthseg, **tool_effect("writes_new"))
+mcp.add_tool(run_synthsr, **tool_effect("writes_new"))
 # Many scans in one background job (FastSurfer or SAMSEG), its progress and stop, and a
 # check of the FreeSurfer licence that never shows the file's content.
 mcp.add_tool(segment_brain_batch, **tool_effect("writes_new"))

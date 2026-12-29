@@ -1,0 +1,17 @@
+# Inputs of docker/synth-requirements.txt (SynthSeg and SynthSR, /opt/synth/venv).
+# Regenerate with:
+#   uv pip compile --no-config --universal --python-version 3.12 --generate-hashes \
+#     docker/synth-requirements.in -o docker/synth-requirements.txt
+# TensorFlow 2.20 is the first release with official CUDA builds for both x86-64 and
+# aarch64 ([and-cuda]: its own CUDA and cuDNN wheels). tf-keras: Keras 2, which these
+# Keras-2 models need (TF_USE_LEGACY_KERAS=1). Caps: wrapt 2 breaks TensorFlow 2.20's
+# import; numpy and protobuf as of TensorFlow 2.20's release.
+tensorflow[and-cuda]==2.20.0
+tf-keras==2.20.1
+surfa==0.6.3
+numpy==2.2.6
+wrapt<2
+protobuf<6
+scipy
+nibabel
+h5py
