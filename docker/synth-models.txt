@@ -1,0 +1,11 @@
+# SynthSeg and SynthSR model files of FreeSurfer 8.2.0 (installed into /opt/synth/models,
+# see the Dockerfile). Each is a git-annex object of FreeSurfer's repository at the
+# commit the 8.2.0 package was built from (FS_GIT_COMMIT): the key holds its size and
+# SHA-256, which the build checks. The files are FreeSurfer's, under its licence.
+# <file name>                     <git-annex key>
+synthseg_2.0.h5                   SHA256E-s53079152--f190bfd742f450ef3ca2c9df9ed4d2e0232b3a74471da5e51b7770bacdf80c3e.0.h5
+synthseg_robust_2.0.h5            SHA256E-s214606800--7bc30bf5c3d204f20c4a6cb5a283aedbcab6af1de927cda783f59b67d19cb01c.0.h5
+synthseg_parc_2.0.h5              SHA256E-s53090840--83bb1de76fb6f173c6dacacd433f81209fc6abb1dbc179a930ec06ecabbeb684.0.h5
+synthseg_qc_2.0.h5                SHA256E-s49878004--fb92e37daa0842bdd8a03bc06a3b36b0d38810e31c714659cedd09119c0abfb7.0.h5
+synthsr_v20_230130.h5             SHA256E-s106163752--a472f776e7b33b5ea6e10c801f55fee488f1477a208b3e6998dc1aec1d9c5f8b.h5
+synthsr_lowfield_v20_230130.h5    SHA256E-s106163752--a7c5ea91c94fe31f3c716252caae0d181629201bd884dc59af88ddfd75ed4b84.h5

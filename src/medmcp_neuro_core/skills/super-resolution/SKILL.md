@@ -1,6 +1,6 @@
 ---
 name: super-resolution
-description: Workflow for super-resolving anisotropic, thick-slice (2D-acquired) MRI to isotropic resolution with ECLARE or SMORE
+description: Workflow for super-resolving anisotropic, thick-slice (2D-acquired) MRI to isotropic resolution with ECLARE or SMORE, and for turning a brain scan of any contrast and resolution into a synthetic 1 mm T1w with SynthSR
 ---
 
 # Super-resolution workflow
@@ -25,7 +25,33 @@ Do **not** use it on 3D/isotropic acquisitions. The tool detects (near-)isotropi
 (anisotropy < 1.1×), skips it, and writes nothing. Do not use it on 4-D series either:
 it handles one 3-D volume at a time.
 
-## Choosing the method
+## SynthSR: a synthetic 1 mm T1w from any brain scan
+
+`run_synthsr` is different from the two above: FreeSurfer 8.2.0's SynthSR (Iglesias et
+al. 2023), a **pretrained** network that turns a brain scan of any contrast and
+resolution (T2w, FLAIR, PD, CT, low-field, 5 mm slices) into a **synthetic 1 mm
+MP-RAGE-like T1w**. Pretrained, no training per image: about 13 s on a GPU with about
+34 GB free, else about 1 min on the CPU (`device="auto"` chooses).
+
+| | `super_resolve` (ECLARE/SMORE) | `run_synthsr` |
+|---|---|---|
+| Output contrast | Same as the input | Always T1w (synthesised) |
+| Input | 2D thick-slice, one coarse axis | Any brain scan, any resolution, also CT and low-field |
+| How | Trains on the image itself | Pretrained network |
+| Time | 30-90 min on a GPU | about 13 s on a GPU, 1 min on CPU |
+| Organ | Any | Brain only |
+
+- Use SynthSR when the user needs a **1 mm T1w** for viewing or for a tool that needs
+  one, and has only a clinical scan; use ECLARE when the user wants the **same
+  contrast** at higher resolution.
+- **The output is synthesised, not measured.** It is a plausible T1w, not the patient's
+  T1w: lesions and other abnormalities can be missing, blurred or invented. Say so
+  every time, and never read findings from it.
+- For **volumes**, prefer `run_synthseg` on the original scan (`segmentation` skill)
+  over segmenting the SynthSR image.
+- `lowfield=True` for low-field scans (e.g. 0.064 T), `ct=True` for CT.
+
+## Choosing the method (ECLARE or SMORE)
 
 | | `eclare` (default) | `smore` |
 |---|---|---|

@@ -319,6 +319,48 @@ def test_samseg_batch_gives_sbtiv(workspace: Path, fakes: Path) -> None:
         prepare_brain_batch(str(out), str(manifest), method="fastsurfer")
 
 
+FAKE_SYNTHSEG = """
+# Stand-in for mri_synthseg: a 1 mm label map, the volumes and the QC CSV.
+import sys
+import numpy as np
+import nibabel as nib
+
+args = sys.argv[1:]
+arg = lambda flag: args[args.index(flag) + 1]
+data = np.zeros((8, 8, 8), dtype=np.int32)
+data[1:3, 1:3, 1:3] = 17
+nib.save(nib.Nifti1Image(data, np.eye(4)), arg("--o"))
+with open(arg("--vol"), "w") as fh:
+    fh.write("subject,total intracranial,left hippocampus\\ntmp.nii.gz,1450000.0,3900.5\\n")
+with open(arg("--qc"), "w") as fh:
+    fh.write("subject,general white matter,hippocampus+amygdala\\ntmp.nii.gz,0.81,0.52\\n")
+"""
+
+
+def test_synthseg_batch_gives_icv_and_qc_warnings(
+    workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SynthSeg per scan: total intracranial volume as a column, low QC as a warning."""
+    home = tmp_path / "synth"
+    _script(home / "venv" / "bin", "python", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    _script(home / "bin", "mri_synthseg", FAKE_SYNTHSEG)
+    monkeypatch.setenv("MEDMCP_SYNTH_HOME", str(home))
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")  # no GPU: the CPU path, on any machine
+    manifest = _dataset(workspace, {"sub-01": ["ses-1"]})
+    out = workspace / "synthseg_batch"
+    done = _job({"output_dir": str(out), "cases_path": str(manifest), "method": "synthseg"})
+    assert done.returncode == 0, done.stderr
+    (row,) = _summary(out / "brain_volumes.csv")
+    assert row["status"] == "done", row["error"]
+    assert row["total intracranial"] == "1450000.0" and row["left hippocampus"] == "3900.5"
+    assert row["device"] == "cpu" and "hippocampus+amygdala" in row["warnings"]
+    assert row["seg"] == row["seg_nifti"] and Path(row["seg"]).is_file()
+    qc_image = nib.load(row["qc_image"])  # pyright: ignore[reportUnknownMemberType]
+    assert qc_image.shape == (8, 8, 8)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
+    (job,) = brain_batch_status()["jobs"]
+    assert brain_batch_status(str(job["job_id"]))["head_size_note"] is None
+
+
 def test_samseg_long_batch_per_subject(workspace: Path, fakes: Path, licence: Path) -> None:
     """One longitudinal run per subject; one row per session; single-session subjects listed."""
     manifest = _dataset(workspace, {"sub-01": ["ses-1", "ses-2"], "sub-02": ["ses-1"]})

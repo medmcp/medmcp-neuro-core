@@ -25,6 +25,8 @@ EXPECTED: dict[str, Effect] = {
     "list_brain_segmentation_labels": "read_only",
     "select_mask_of_interest": "writes_new",
     "super_resolve": "writes_new",
+    "run_synthseg": "writes_new",
+    "run_synthsr": "writes_new",
     "list_atlases": "read_only",
     "lesion_load_by_atlas": "writes_new",
     "lesion_frequency_map": "writes_new",
