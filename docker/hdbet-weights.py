@@ -1,22 +1,20 @@
 """Install HD-BET's weights at image build time, checked by SHA-256.
 
-First from HD-BET's own source (Zenodo, through HD-BET's downloader). Since late
-December 2026 Zenodo refuses automated downloads (403, or a reply without a
-Content-Length that HD-BET's downloader cannot read), so if that fails the same
-files are taken from the layer of medmcp-neuro-core 0.4.0 that holds them
-(ghcr.io/medmcp/neuro-core:0.4.0, pinned by digest). Either way the four files
-must match the SHA-256s below, which are those of HD-BET 2.0's release
-(release_v1.5.0.zip on Zenodo record 14445620) as installed in 0.4.0.
+First from HD-BET's own source (Zenodo, through HD-BET's downloader). Zenodo
+refuses automated downloads from some networks, CI included (403, or a reply
+without a Content-Length that HD-BET's downloader cannot read), so if that fails
+the same files come from our mirror, the release hdbet-weights-v1.5.0 of
+medmcp-neuro-core (the files of Zenodo's release_v1.5.0.zip, unchanged, CC BY 4.0,
+with their attribution). Either way the four files must match the SHA-256s below.
 """
 
 import hashlib
 import io
-import json
 import shutil
 import sys
-import tarfile
 import time
 import urllib.request
+import zipfile
 from pathlib import Path
 
 from HD_BET.checkpoint_download import maybe_download_parameters
@@ -30,11 +28,11 @@ EXPECTED = {
     "dataset.json": "aad907d0ec0abbd49da7eabacf640a768efd83e8e96e8b60322a2739b7de766a",
     "dataset_fingerprint.json": "4c94453a38206fe773cfb0a0223dbab39a495ae3bb9b8c485784ec86650825d7",
 }
-REPOSITORY = "medmcp/neuro-core"
-# The amd64 layer of 0.4.0 made by `maybe_download_parameters()`; the arm64 layer
-# holds the same files (same SHA-256s), so one layer serves both architectures.
-LAYER = "sha256:3bd3ec34d612a5263fc3525eebbff27abfb00a1591f66823ccbcb2d6628bf193"
-PREFIX = "root/hd-bet_params/release_2.0.0/"
+MIRROR = (
+    "https://github.com/medmcp/medmcp-neuro-core/releases/download/"
+    "hdbet-weights-v1.5.0/hdbet-weights-v1.5.0.zip"
+)
+MIRROR_SHA256 = "f88d139cda5d948b15d29a8d7259f2b543f207602002ee263ea3678150b38eb8"
 
 target = Path(folder_with_parameter_files)
 
@@ -85,32 +83,24 @@ def get(url: str, headers: dict[str, str]) -> bytes:
     raise AssertionError
 
 
-def from_published_image() -> bool:
-    """The files from the pinned layer of medmcp-neuro-core 0.4.0 on ghcr.io."""
-    token_url = f"https://ghcr.io/token?scope=repository:{REPOSITORY}:pull"
-    token = json.loads(get(token_url, {}))["token"]
-    blob = get(
-        f"https://ghcr.io/v2/{REPOSITORY}/blobs/{LAYER}",
-        {"Authorization": f"Bearer {token}"},
-    )
-    if "sha256:" + hashlib.sha256(blob).hexdigest() != LAYER:
-        print("hdbet-weights: layer digest differs", file=sys.stderr)
+def from_mirror() -> bool:
+    """The files from our release hdbet-weights-v1.5.0."""
+    archive = get(MIRROR, {})
+    if hashlib.sha256(archive).hexdigest() != MIRROR_SHA256:
+        print("hdbet-weights: mirror archive SHA-256 differs", file=sys.stderr)
         return False
     shutil.rmtree(target, ignore_errors=True)
-    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as layer:
+    with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
         for name in EXPECTED:
-            member = layer.getmember(PREFIX + name)
-            source = layer.extractfile(member)
-            assert source is not None
             (target / name).parent.mkdir(parents=True, exist_ok=True)
-            (target / name).write_bytes(source.read())
+            (target / name).write_bytes(zipped.read(name))
     return verified()
 
 
 if __name__ == "__main__":
     if from_zenodo():
         print("hdbet-weights: from Zenodo, SHA-256 verified")
-    elif from_published_image():
-        print(f"hdbet-weights: from ghcr.io/{REPOSITORY}:0.4.0 layer, SHA-256 verified")
+    elif from_mirror():
+        print("hdbet-weights: from the hdbet-weights-v1.5.0 mirror, SHA-256 verified")
     else:
         sys.exit("hdbet-weights: no verified copy of HD-BET's weights")

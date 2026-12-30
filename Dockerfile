@@ -404,8 +404,8 @@ RUN printf '%s\n' '#!/bin/sh' \
 
 # Bake HD-BET weights so skull_strip runs with --network none (no runtime download).
 # From Zenodo through HD-BET's downloader, else (Zenodo refuses automated
-# downloads since Dec 2026) from the pinned layer of our 0.4.0 image that holds the
-# same files; SHA-256-checked either way. See docker/hdbet-weights.py.
+# downloads from CI) from our mirror, the release hdbet-weights-v1.5.0 (CC BY 4.0);
+# SHA-256-checked either way. See docker/hdbet-weights.py.
 COPY docker/hdbet-weights.py /tmp/hdbet-weights.py
 RUN /app/.venv/bin/python /tmp/hdbet-weights.py && rm /tmp/hdbet-weights.py
 
