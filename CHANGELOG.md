@@ -10,6 +10,7 @@ Notable, user-visible changes to medmcp-neuro-core. Format follows
 ### Fixed
 
 - Image build: HD-BET's weights no longer depend on Zenodo, which refuses automated downloads from CI and broke every build. The build still tries Zenodo first; if it refuses, it takes the same files from our mirror, the release `hdbet-weights-v1.5.0` (unchanged, CC BY 4.0, with attribution). Either way the files are checked against their SHA-256s.
+- Atlases: TemplateFlow corrected the Schaefer 2018 region names on 2026-12-15 to those of CBIG, the atlas authors, which broke the image build (checksum mismatch). The image now uses the corrected tables: in atlas outputs, 19 of 100, 36 of 200 and 66 of 400 Schaefer region names change (e.g. `7Networks_LH_DorsAttn_FEF_1` is now `7Networks_LH_DorsAttn_PrCv_1`); index numbers, colours and the label images are unchanged. The Schaefer files are now pinned by their S3 version id as well as their SHA-256, so an upstream edit no longer breaks the build.
 - NOTICE: HD-BET's weights are under CC BY 4.0, separate from HD-BET's Apache-2.0 code; the images have shipped them without saying so. NOTICE now credits them.
 
 ## [0.4.0] - 2026-12-09
