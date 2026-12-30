@@ -403,7 +403,11 @@ RUN printf '%s\n' '#!/bin/sh' \
     > /usr/local/bin/retry && chmod +x /usr/local/bin/retry
 
 # Bake HD-BET weights so skull_strip runs with --network none (no runtime download).
-RUN retry /app/.venv/bin/python -c "from HD_BET.checkpoint_download import maybe_download_parameters; maybe_download_parameters()"
+# From Zenodo through HD-BET's downloader, else (Zenodo refuses automated
+# downloads since Dec 2026) from the pinned layer of our 0.4.0 image that holds the
+# same files; SHA-256-checked either way. See docker/hdbet-weights.py.
+COPY docker/hdbet-weights.py /tmp/hdbet-weights.py
+RUN /app/.venv/bin/python /tmp/hdbet-weights.py && rm /tmp/hdbet-weights.py
 
 # ── FastSurfer (segment_brain) ────────────────────────────────────────────────
 # Whole-brain segmentation via FastSurferVINN, seg-only (no FreeSurfer license).
