@@ -7,6 +7,10 @@ Notable, user-visible changes to medmcp-neuro-core. Format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Image build: the SynthSeg/SynthSR build check no longer runs out of memory on CI runners (`std::bad_alloc` in 2 of 3 amd64 builds). It now waits until SAMSEG's parallel ITK compile has finished instead of running beside it.
+
 ## [0.5.0] - 2026-12-30
 
 ### Added

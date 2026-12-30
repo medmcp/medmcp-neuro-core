@@ -349,7 +349,11 @@ RUN python3.12 -m venv /opt/synth/venv \
         "and the other packages of docker/synth-requirements.txt, each under its own licence." \
         > /opt/synth/SOURCE.txt
 # Both programs on a synthetic head, on the CPU (the build has no GPU): fails here if a
-# model or a dependency is off.
+# model or a dependency is off. The check waits for the SAMSEG stage: BuildKit builds
+# independent stages at once, and TensorFlow next to SAMSEG's parallel ITK compile ran
+# out of memory on 16 GB CI runners (std::bad_alloc). The copied licence files are only
+# the ordering edge; nothing from /tmp leaves this stage.
+COPY --from=samseg /opt/samseg/licenses/ /tmp/after-samseg/
 COPY docker/synth-check.py /tmp/
 RUN /opt/synth/venv/bin/python /tmp/synth-check.py
 
