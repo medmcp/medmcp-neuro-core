@@ -7,6 +7,8 @@ Notable, user-visible changes to medmcp-neuro-core. Format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-30
+
 ### Fixed
 
 - Image build: HD-BET's weights no longer depend on Zenodo, which refuses automated downloads from CI and broke every build. The build still tries Zenodo first; if it refuses, it takes the same files from our mirror, the release `hdbet-weights-v1.5.0` (unchanged, CC BY 4.0, with attribution). Either way the files are checked against their SHA-256s.
