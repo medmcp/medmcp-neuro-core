@@ -7,12 +7,15 @@ Notable, user-visible changes to medmcp-neuro-core. Format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
 ### Added
 
 - SynthSeg: `run_synthseg` segments a brain scan of any contrast and resolution (T2w, FLAIR, CT, 5 mm clinical slices, low-field) at 1 mm, with volumes including total intracranial volume and QC scores; FreeSurfer 8.2.0's `mri_synthseg`, unmodified, no licence. About 30 s on an NVIDIA GPU with about 34 GB free (amd64 and arm64), else 2-3 min on the CPU. Before, scans of 2 mm or coarser could only be segmented with SAMSEG or after super-resolution.
 - `segment_brain_batch(method="synthseg")` runs SynthSeg over a cohort as one background job, with a `total intracranial` column and low QC scores as warnings. Before, a cohort of clinical scans had no batch segmentation.
 - SynthSR: `run_synthsr` turns a brain scan of any contrast and resolution into a synthetic 1 mm T1w, about 13 s on a GPU or a minute on the CPU; FreeSurfer 8.2.0's `mri_synthsr`. Before, the only super-resolution was ECLARE/SMORE, which keep the contrast and train per image on a GPU for 30-90 min.
 - Image: `/opt/synth` with FreeSurfer 8.2.0's SynthSeg/SynthSR scripts and SHA-256-checked models, and their own TensorFlow 2.20 environment with NVIDIA's CUDA libraries (about 6 GB more image). `scripts/bench_synth.py` measures them on a machine.
+- arm64: SynthSeg and SynthSR are built and checked on the CPU for arm64 too; on an arm64 GPU (e.g. DGX Spark) they are not yet tested.
 
 ### Changed
 
