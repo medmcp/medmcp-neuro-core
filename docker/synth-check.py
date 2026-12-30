@@ -12,6 +12,7 @@ checked, not how good the segmentation is.
 
 import csv
 import os
+import resource
 import subprocess
 import sys
 import tempfile
@@ -83,9 +84,15 @@ def machine() -> str:
         [],
     )
     wanted = [f for f in flags if f.startswith(("avx512", "amx")) or f in ("avx2", "fma")]
-    mem = (
-        Path("/proc/meminfo").read_text().splitlines()[:3] if Path("/proc/meminfo").exists() else []
+    meminfo = (
+        Path("/proc/meminfo").read_text().splitlines() if Path("/proc/meminfo").exists() else []
     )
+    keys = ("MemTotal", "MemAvailable", "CommitLimit", "Committed_AS")
+    mem = [line for line in meminfo if line.startswith(keys)]
+    for knob in ("overcommit_memory", "overcommit_ratio"):
+        path = Path("/proc/sys/vm") / knob
+        mem.append(f"vm.{knob} = {path.read_text().strip() if path.exists() else '?'}")
+    mem.append(f"RLIMIT_AS = {resource.getrlimit(resource.RLIMIT_AS)}")
     return f"cpu: {model}; {os.cpu_count()} cpus; flags: {' '.join(wanted)}\n" + "\n".join(mem)
 
 
