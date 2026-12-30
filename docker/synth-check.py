@@ -54,7 +54,39 @@ def run(script: str, *args: str) -> None:
     cmd = [PYTHON, str(HOME / "bin" / script), *args, *cpu, "--threads", "4"]
     proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
     if proc.returncode != 0:
-        sys.exit(f"{script} failed:\n{proc.stdout[-3000:]}\n{proc.stderr[-3000:]}")
+        # Diagnosis of an intermittent std::bad_alloc on amd64 CI runners (not memory: the check
+        # peaks at ~5 GB with 12 GB free): run it once more without TensorFlow's oneDNN kernels and
+        # report the outcome, but fail the build either way, since the tool runs with the defaults.
+        retry = subprocess.run(
+            cmd, env={**env, "TF_ENABLE_ONEDNN_OPTS": "0"}, capture_output=True, text=True
+        )
+        outcome = "succeeds" if retry.returncode == 0 else "fails too"
+        sys.exit(
+            f"{script} failed:\n{proc.stdout[-3000:]}\n{proc.stderr[-3000:]}\n"
+            f"diagnosis: with TF_ENABLE_ONEDNN_OPTS=0 the same run {outcome}\n{machine()}"
+        )
+
+
+def machine() -> str:
+    """CPU model, flags of interest and free memory, for a failure report."""
+    info = Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""
+    model = next(
+        (
+            line.split(":", 1)[1].strip()
+            for line in info.splitlines()
+            if line.startswith("model name")
+        ),
+        "?",
+    )
+    flags = next(
+        (line.split(":", 1)[1].split() for line in info.splitlines() if line.startswith("flags")),
+        [],
+    )
+    wanted = [f for f in flags if f.startswith(("avx512", "amx")) or f in ("avx2", "fma")]
+    mem = (
+        Path("/proc/meminfo").read_text().splitlines()[:3] if Path("/proc/meminfo").exists() else []
+    )
+    return f"cpu: {model}; {os.cpu_count()} cpus; flags: {' '.join(wanted)}\n" + "\n".join(mem)
 
 
 def one_mm(path: Path) -> np.ndarray:
@@ -88,3 +120,4 @@ with tempfile.TemporaryDirectory() as tmp:
         assert np.isfinite(one_mm(out)).all()
 
 print(f"synthseg/synthsr ok ({DEVICE})")
+print(machine())
