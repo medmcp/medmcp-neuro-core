@@ -16,6 +16,7 @@ Notable, user-visible changes to medmcp-neuro-core. Format follows
 
 ### Changed
 
+- Image build: the HD-BET weights mirror is now a file of the release v0.4.1, so releases are named by version only; the release hdbet-weights-v1.5.0 remains a fallback.
 - Skills: `segmentation` says when to use SynthSeg (clinical, thick-slice or non-T1 scans) and how to read its QC; `super-resolution` says when to use SynthSR instead of ECLARE/SMORE and that its output is synthesised, not measured.
 
 ## [0.4.1] - 2026-12-30
