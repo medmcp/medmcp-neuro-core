@@ -72,25 +72,46 @@ class AtlasSpec:
     sources: tuple[Source, ...]
 
 
-_SCHAEFER_SHA: dict[int, tuple[str, str]] = {
-    # n parcels: (dseg.nii.gz sha256, dseg.tsv sha256)
+# TemplateFlow's S3 bucket is versioned and its files are edited in place (on
+# 2026-12-15 the dseg.tsv region names were corrected to CBIG's), so each file is
+# pinned by its S3 version id as well as its SHA-256.
+_SCHAEFER: dict[int, tuple[tuple[str, str], tuple[str, str]]] = {
+    # n parcels: ((dseg.nii.gz version id, sha256), (dseg.tsv version id, sha256))
     100: (
-        "6451253870267d695bce91b292feb60d4805eb3817fb1bd4f8dc626f901f3def",
-        "a81a63f67fdaffd7b2b4b6c7df05f75b16899cba70100f464bbccba0a257cc6c",
+        (
+            "z23KyHMrMpHZTXkNqqnnKvdCj0WjkU35",
+            "6451253870267d695bce91b292feb60d4805eb3817fb1bd4f8dc626f901f3def",
+        ),
+        (
+            "yH5wGB67MFGML9gc8uXiMdA7GVTkr5Ht",
+            "ebec2446f6e6f14d0741eb9e22c516512ce957bb672c7a2c351771b71480c843",
+        ),
     ),
     200: (
-        "7395671a6045355bb773395ad6b8c35705cd8dcffd7f4b32cce656944f8b5ede",
-        "32089161a6f8dc3c6dc5b545ba26ad65febbbf314088e194f28e1133649e6f3d",
+        (
+            "r8rEkUsgIctsWW5SKPMS7.YMxqCvsdP1",
+            "7395671a6045355bb773395ad6b8c35705cd8dcffd7f4b32cce656944f8b5ede",
+        ),
+        (
+            "9igiCSkMrhkNic5eomv2HlkKam0lXGKZ",
+            "d4dadf016c9b0e8215b063ec6812996751bdcdfda5888feb556b737e61983c7e",
+        ),
     ),
     400: (
-        "ae402a191ed5e8a37546f6fc25a30affd6813dbd01f2797c8db095f5d45d6795",
-        "91fe503df22267bb6c9ab3b9e9e82eec0e08f496d4f9dcb9661e67d1abb14f07",
+        (
+            "0njsUVN4avPaZzD5o3rZhJqA_pRyjW54",
+            "ae402a191ed5e8a37546f6fc25a30affd6813dbd01f2797c8db095f5d45d6795",
+        ),
+        (
+            "e76LSIgFdARsPuwxSN2VF6TY8jIP.CNs",
+            "d5f5692cec92240fe65f81bd2c8f9a5204b812e659c2d81d8cb79259a75073a4",
+        ),
     ),
 }
 
 
 def _schaefer(n: int) -> AtlasSpec:
-    dseg_sha, tsv_sha = _SCHAEFER_SHA[n]
+    (dseg_version, dseg_sha), (tsv_version, tsv_sha) = _SCHAEFER[n]
     desc = f"{n}Parcels7Networks"
     return AtlasSpec(
         name=f"schaefer2018_{n}",
@@ -108,12 +129,13 @@ def _schaefer(n: int) -> AtlasSpec:
         sources=(
             Source(
                 f"{_TEMPLATEFLOW}/tpl-MNI152NLin2009cAsym_res-01_atlas-Schaefer2018_"
-                f"desc-{desc}_dseg.nii.gz",
+                f"desc-{desc}_dseg.nii.gz?versionId={dseg_version}",
                 dseg_sha,
                 "upstream_dseg.nii.gz",
             ),
             Source(
-                f"{_TEMPLATEFLOW}/tpl-MNI152NLin2009cAsym_atlas-Schaefer2018_desc-{desc}_dseg.tsv",
+                f"{_TEMPLATEFLOW}/tpl-MNI152NLin2009cAsym_atlas-Schaefer2018_desc-{desc}_dseg.tsv"
+                f"?versionId={tsv_version}",
                 tsv_sha,
                 "upstream_dseg.tsv",
             ),
