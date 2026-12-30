@@ -3,9 +3,11 @@
 First from HD-BET's own source (Zenodo, through HD-BET's downloader). Zenodo
 refuses automated downloads from some networks, CI included (403, or a reply
 without a Content-Length that HD-BET's downloader cannot read), so if that fails
-the same files come from our mirror, the release hdbet-weights-v1.5.0 of
-medmcp-neuro-core (the files of Zenodo's release_v1.5.0.zip, unchanged, CC BY 4.0,
-with their attribution). Either way the four files must match the SHA-256s below.
+the same files come from our mirror: the archive hdbet-weights-v1.5.0.zip, a file
+of medmcp-neuro-core's release v0.4.1 (the files of Zenodo's release_v1.5.0.zip,
+unchanged, CC BY 4.0, with their attribution). The release it was first published
+in, hdbet-weights-v1.5.0, follows as a fallback (the same archive). Either way the four
+files must match the SHA-256s below.
 """
 
 import hashlib
@@ -13,6 +15,7 @@ import io
 import shutil
 import sys
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -28,10 +31,10 @@ EXPECTED = {
     "dataset.json": "aad907d0ec0abbd49da7eabacf640a768efd83e8e96e8b60322a2739b7de766a",
     "dataset_fingerprint.json": "4c94453a38206fe773cfb0a0223dbab39a495ae3bb9b8c485784ec86650825d7",
 }
-MIRROR = (
-    "https://github.com/medmcp/medmcp-neuro-core/releases/download/"
-    "hdbet-weights-v1.5.0/hdbet-weights-v1.5.0.zip"
-)
+MIRRORS = [
+    f"https://github.com/medmcp/medmcp-neuro-core/releases/download/{tag}/hdbet-weights-v1.5.0.zip"
+    for tag in ("v0.4.1", "hdbet-weights-v1.5.0")
+]
 MIRROR_SHA256 = "f88d139cda5d948b15d29a8d7259f2b543f207602002ee263ea3678150b38eb8"
 
 target = Path(folder_with_parameter_files)
@@ -69,12 +72,17 @@ def from_zenodo() -> bool:
 
 
 def get(url: str, headers: dict[str, str]) -> bytes:
-    """GET with retries."""
+    """GET with retries; a 404 (no such release) fails at once."""
     for attempt in range(1, 6):
         try:
             request = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(request, timeout=300) as response:
                 return response.read()
+        except urllib.error.HTTPError as error:
+            if error.code == 404 or attempt == 5:
+                raise
+            print(f"hdbet-weights: {url} attempt {attempt}: {error!r}", file=sys.stderr)
+            time.sleep(15 * attempt)
         except Exception as error:
             if attempt == 5:
                 raise
@@ -84,10 +92,17 @@ def get(url: str, headers: dict[str, str]) -> bytes:
 
 
 def from_mirror() -> bool:
-    """The files from our release hdbet-weights-v1.5.0."""
-    archive = get(MIRROR, {})
-    if hashlib.sha256(archive).hexdigest() != MIRROR_SHA256:
-        print("hdbet-weights: mirror archive SHA-256 differs", file=sys.stderr)
+    """The files from our mirror archive, from the first release that serves it."""
+    for url in MIRRORS:
+        try:
+            archive = get(url, {})
+        except Exception as error:
+            print(f"hdbet-weights: {url}: {error!r}", file=sys.stderr)
+            continue
+        if hashlib.sha256(archive).hexdigest() == MIRROR_SHA256:
+            break
+        print(f"hdbet-weights: {url}: archive SHA-256 differs", file=sys.stderr)
+    else:
         return False
     shutil.rmtree(target, ignore_errors=True)
     with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
@@ -101,6 +116,6 @@ if __name__ == "__main__":
     if from_zenodo():
         print("hdbet-weights: from Zenodo, SHA-256 verified")
     elif from_mirror():
-        print("hdbet-weights: from the hdbet-weights-v1.5.0 mirror, SHA-256 verified")
+        print("hdbet-weights: from our mirror, SHA-256 verified")
     else:
         sys.exit("hdbet-weights: no verified copy of HD-BET's weights")
